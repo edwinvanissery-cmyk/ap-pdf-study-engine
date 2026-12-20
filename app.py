@@ -1,4 +1,5 @@
 import os
+import time
 import tempfile
 import streamlit as st
 from dotenv import load_dotenv
@@ -9,6 +10,21 @@ load_dotenv()
 API_KEY = os.getenv("GEMINI_API_KEY")
 
 st.set_page_config(page_title="AP PDF Study Engine", page_icon="⚡", layout="centered")
+
+# Global server-side limiter (survives page refreshes across all visitors)
+@st.cache_resource
+def get_global_limiter():
+    return {"count": 0, "reset_time": time.time() + 3600}
+
+limiter = get_global_limiter()
+if time.time() > limiter["reset_time"]:
+    limiter["count"] = 0
+    limiter["reset_time"] = time.time() + 3600
+
+# Secret VIP bypass in the sidebar so you never lock yourself out
+vip_code = st.sidebar.text_input("VIP Passcode (Optional)", type="password")
+is_vip = (vip_code == "vantage15")  # Change this password if you want
+MAX_HOURLY_PDFS = 15
 
 st.title("⚡ AP PDF Study Engine")
 st.caption("Drop any digital or scanned textbook PDF (like AMSCO) to get instant key takeaways and practice questions.")
@@ -27,17 +43,15 @@ uploaded_file = st.file_uploader("Upload your PDF", type=["pdf"])
 
 if uploaded_file is not None:
     if not API_KEY:
-        st.error("Missing GEMINI_API_KEY! Add it to your .env file.")
+        st.error("Missing GEMINI_API_KEY! Add it to your .env file or Streamlit Secrets.")
     else:
-        if "uses" not in st.session_state:
-            st.session_state.uses = 0
-        if st.session_state.uses >= 3:
-            st.warning("Free preview limit reached (3 PDFs per session). Refresh or check back later!")
+        if not is_vip and limiter["count"] >= MAX_HOURLY_PDFS:
+            minutes_left = int((limiter["reset_time"] - time.time()) // 60) + 1
+            st.warning(f"Hourly free limit reached ({MAX_HOURLY_PDFS} PDFs/hr). Resets in ~{minutes_left} min!")
             st.stop()
 
         if st.button("Generate Study Guide", type="primary"):
             with st.spinner("Reading PDF pages with Gemini AI..."):
-                # Save uploaded browser file temporarily so Gemini can read it
                 with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
                     tmp.write(uploaded_file.read())
                     tmp_path = tmp.name
@@ -71,7 +85,8 @@ if uploaded_file is not None:
                     client.files.delete(name=gemini_file.name)
 
                     st.success("Done!")
-                    st.session_state.uses += 1
+                    if not is_vip:
+                        limiter["count"] += 1
                     st.markdown(response.text)
                 except Exception as e:
                     st.error(f"Something went wrong: {e}")
