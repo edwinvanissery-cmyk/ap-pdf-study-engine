@@ -5,9 +5,10 @@ import streamlit as st
 from dotenv import load_dotenv
 from google import genai
 
-# Load your private API key from .env (or Streamlit Secrets when deployed)
+# Load private keys from .env locally or Streamlit Secrets in the cloud
 load_dotenv()
 API_KEY = os.getenv("GEMINI_API_KEY")
+VIP_PASSCODE = os.getenv("VIP_PASSCODE")
 
 st.set_page_config(page_title="AP PDF Study Engine", page_icon="⚡", layout="centered")
 
@@ -21,24 +22,27 @@ if time.time() > limiter["reset_time"]:
     limiter["count"] = 0
     limiter["reset_time"] = time.time() + 3600
 
-# Secret VIP bypass in the sidebar
+# Secret VIP bypass in the sidebar (password is hidden in Streamlit Secrets, NOT in GitHub code!)
 vip_code = st.sidebar.text_input("VIP Passcode (Optional)", type="password")
-is_vip = (vip_code == "vantage15")
-MAX_HOURLY_PDFS = 15  # Set to 5 so you can test it quickly; raise to 15-20 before sharing publicly
+is_vip = bool(VIP_PASSCODE and vip_code == VIP_PASSCODE)
+MAX_HOURLY_PDFS = 15
 
 st.title("⚡ AP PDF Study Engine")
 st.caption("Drop any digital or scanned textbook PDF (like AMSCO) to get instant key takeaways and practice questions.")
 
-# Live usage indicator so users (and you) can see remaining quota in real time
+# Prominent, high-visibility usage banner
 usage_badge = st.empty()
 
 def render_usage_badge():
     if is_vip:
-        usage_badge.info("👑 **VIP Mode Active:** Unlimited PDF generations")
+        usage_badge.success("👑 **VIP MODE ACTIVE** — Unlimited PDF generations unlocked")
     else:
         remaining = max(0, MAX_HOURLY_PDFS - limiter["count"])
         minutes_left = max(1, int((limiter["reset_time"] - time.time()) // 60) + 1)
-        usage_badge.caption(f"⚡ **Free Community Pool:** {remaining} of {MAX_HOURLY_PDFS} generations left this hour (resets in ~{minutes_left}m)")
+        if remaining > 0:
+            usage_badge.info(f"⚡ **Free Community Pool:** **{remaining} / {MAX_HOURLY_PDFS}** generations remaining this hour *(resets in ~{minutes_left} min)*")
+        else:
+            usage_badge.warning(f"⏳ **Hourly Limit Reached:** **0 / {MAX_HOURLY_PDFS}** generations left *(resets in ~{minutes_left} min)*")
 
 render_usage_badge()
 
@@ -99,7 +103,7 @@ if uploaded_file is not None:
 
                     if not is_vip:
                         limiter["count"] += 1
-                    render_usage_badge()  # Updates the counter on screen immediately!
+                    render_usage_badge()
 
                     st.success("Done!")
                     st.markdown(response.text)
