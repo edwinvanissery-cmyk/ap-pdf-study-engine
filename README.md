@@ -1,16 +1,33 @@
-# Chrome AI PDF Summarizer
+# ⚡ AP PDF Study Engine
 
-A lightweight Windows desktop utility that detects newly downloaded PDFs or summarizes active Chrome PDF tabs on demand via a global hotkey (`Ctrl + Alt + S`), displaying formatted key takeaways in a dark-mode popup.
+A multimodal AI study tool that turns digital or scanned textbook PDFs (such as AMSCO AP guides) into structured key takeaways, AP-style practice questions (MCQs + SAQs), and downloadable, formatted **PDF** and **DOCX** study sheets.
+
+Includes both a **cloud-hosted Streamlit web app** and a **Windows desktop hotkey utility**.
 
 ## Features
-- **Automatic Folder Monitoring:** Watches `Downloads` for newly saved PDFs using `watchdog`.
-- **Global Hotkey (`Ctrl + Alt + S`):** Captures active Chrome PDF URLs/paths via clipboard automation.
-- **Multimodal OCR Support:** Uses `gemini-3.5-flash-lite` to read both digital text and scanned textbook pages.
-- **Clean Dark-Mode UI:** Built with `tkinter`, featuring rich Markdown bold rendering and one-click clipboard copy.
+- **Multimodal PDF & OCR Support:** Uses `gemini-3.5-flash-lite` to read both selectable digital text and scanned textbook pages.
+- **Multiple Study Modes:** Generate 5 high-impact key takeaways, AP-style MCQs/SAQs with answer keys, or plain-English breakdowns.
+- **Styled Document Exports:** Converts generated notes into formatted **PDF** study sheets (via `fpdf2`) or **DOCX** files (via `python-docx`) ready for Google Docs and Word.
+- **Server-Side Rate Limiting & Secrets Management:** Implements a refresh-proof hourly usage pool, VIP passcode override, and environment-based credentials (`.env` / Streamlit Secrets).
+- **Desktop Background Watcher (`summarizer.py`):** Optional Windows utility using `watchdog` and global hotkeys (`Ctrl + Alt + S`) to summarize newly downloaded or active Chrome PDFs in a dark-mode `tkinter` popup.
 
-## Setup
-1. Install dependencies:
-   `pip install pypdf google-genai watchdog keyboard pyperclip python-dotenv`
-2. Create a `.env` file in the root directory and add your API key:
-   `GEMINI_API_KEY=your_api_key_here`
-3. Run `python summarizer.py`.
+## Tech Stack
+- **Language:** Python 3
+- **AI & Document Processing:** Google GenAI SDK (`gemini-3.5-flash-lite`), `fpdf2`, `python-docx`, `pypdf`
+- **Web & Desktop UI:** Streamlit, `tkinter`, `watchdog`, `keyboard`
+
+## Local Setup
+1. Clone the repository and install dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. Create a `.env` file in the root directory:
+   ```env
+   GEMINI_API_KEY=your_api_key_here
+   VIP_PASSCODE=your_optional_admin_passcode
+   ```
+3. Run the web app locally:
+   ```bash
+   streamlit run app.py
+   ```
+   *(Or run `python summarizer.py` for the Windows background desktop hotkey tool.)*
