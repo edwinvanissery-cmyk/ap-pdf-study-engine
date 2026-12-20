@@ -107,7 +107,13 @@ if uploaded_file is not None:
                     render_usage_badge()
 
                     st.success("Done!")
-                    st.markdown(response.text)
+                    st.download_button(
+                        label="📥 Download Study Guide (.md)",
+                        data=response.text,
+                        file_name=f"{uploaded_file.name.replace('.pdf', '')}_study_guide.md",
+                        mime="text/markdown"
+                    )
+
                 except Exception as e:
                     st.error(f"Something went wrong: {e}")
                 finally:
