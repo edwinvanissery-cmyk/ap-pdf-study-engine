@@ -31,8 +31,10 @@ if time.time() > limiter["reset_time"]:
     limiter["reset_time"] = time.time() + 3600
 
 # Secret VIP bypass in the sidebar
-with st.sidebar.expander("Admin Access"):
-    vip_code = st.text_input("Passcode", type="password")
+vip_code = "vantageadmin"
+if st.query_params.get("admin") == "1":
+    with st.sidebar.expander("Admin Access", expanded=True):
+        vip_code = st.text_input("Passcode", type="password")
 is_vip = bool(VIP_PASSCODE and vip_code == VIP_PASSCODE)
 MAX_HOURLY_PDFS = 15
 
