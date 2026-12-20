@@ -13,7 +13,7 @@ load_dotenv()
 API_KEY = os.getenv("GEMINI_API_KEY")
 VIP_PASSCODE = os.getenv("VIP_PASSCODE")
 
-st.set_page_config(page_title="AP PDF Study Engine", page_icon="⚡", layout="centered")
+st.set_page_config(page_title="AP PDF Study Engine", page_icon="⚡", layout="centered", initial_sidebar_state="collapsed")
 
 # Global server-side limiter (survives page refreshes across all visitors)
 @st.cache_resource
