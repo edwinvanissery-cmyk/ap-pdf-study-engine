@@ -32,27 +32,38 @@ is_vip = bool(VIP_PASSCODE and vip_code == VIP_PASSCODE)
 MAX_HOURLY_PDFS = 15
 
 def create_pdf_bytes(text):
-    """Converts markdown-ish study guide into a clean, readable PDF."""
+    """Converts study guide into a clean, formatted PDF without margin cursor bugs."""
     pdf = FPDF()
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=15)
     
-    # Replace smart quotes/bullets so standard PDF fonts never crash on special characters
-    clean = text.replace("•", "-").replace("’", "'").replace("“", '"').replace("”", '"').replace("—", "-")
-    
+    # Normalize special Unicode punctuation so standard Helvetica font renders cleanly
+    clean = (
+        text.replace("•", "-")
+        .replace("’", "'")
+        .replace("‘", "'")
+        .replace("“", '"')
+        .replace("”", '"')
+        .replace("—", "-")
+        .replace("–", "-")
+    )
+    # Strip any remaining non-latin1 characters safely
+    clean = clean.encode("latin-1", "ignore").decode("latin-1")
+
     for line in clean.splitlines():
         line = line.strip()
+        pdf.set_x(pdf.l_margin)  # Always reset cursor to left margin!
         if not line or line == "---":
-            pdf.ln(3)
+            pdf.ln(4)
         elif line.startswith("### "):
             pdf.set_font("Helvetica", "B", 13)
-            pdf.multi_cell(0, 8, line.replace("### ", "").replace("**", ""))
+            pdf.multi_cell(w=pdf.epw, h=8, text=line.replace("### ", "").replace("**", ""))
         elif line.startswith(("* ", "- ")):
             pdf.set_font("Helvetica", "", 11)
-            pdf.multi_cell(0, 6, "  - " + line[2:].replace("**", ""))
+            pdf.multi_cell(w=pdf.epw, h=6, text="  - " + line[2:].replace("**", ""))
         else:
             pdf.set_font("Helvetica", "", 11)
-            pdf.multi_cell(0, 6, line.replace("**", ""))
+            pdf.multi_cell(w=pdf.epw, h=6, text=line.replace("**", ""))
     return bytes(pdf.output())
 
 def create_docx_bytes(text):
@@ -110,30 +121,49 @@ if uploaded_file is not None:
             st.warning(f"Hourly free limit reached ({MAX_HOURLY_PDFS} PDFs/hr). Resets in ~{minutes_left} min!")
             st.stop()
 
-        # Top Action Bar: Generate button + Format Dropdown + Bold Download button side-by-side!
-        col1, col2, col3 = st.columns([1.4, 1.3, 1.5])
-        with col1:
-            generate_clicked = st.button("⚡ Generate Guide", type="primary", use_container_width=True)
-        with col2:
-            export_format = st.selectbox("Export As", ["PDF (.pdf)", "Google Doc / Word (.docx)"], label_visibility="collapsed")
-        with col3:
-            if "last_result" in st.session_state:
-                base_name = st.session_state["last_filename"]
-                if export_format == "PDF (.pdf)":
-                    file_bytes = create_pdf_bytes(st.session_state["last_result"])
-                    file_ext, mime_type = "pdf", "application/pdf"
-                else:
-                    file_bytes = create_docx_bytes(st.session_state["last_result"])
-                    file_ext, mime_type = "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        if "export_fmt" not in st.session_state:
+            st.session_state["export_fmt"] = "PDF"
 
+        # Top Action Bar: Shows ONLY Generate button initially; reveals [ Download PDF | ▾ ] after generation!
+        if "last_result" in st.session_state:
+            col_gen, col_dl, col_arrow = st.columns([1.6, 1.5, 0.35], gap="small")
+        else:
+            col_gen = st.container()
+
+        with col_gen:
+            generate_clicked = st.button("⚡ Generate Study Guide", type="primary", use_container_width=True)
+
+        if "last_result" in st.session_state:
+            base_name = st.session_state["last_filename"]
+            fmt = st.session_state["export_fmt"]
+
+            if fmt == "PDF":
+                file_bytes = create_pdf_bytes(st.session_state["last_result"])
+                file_ext, mime_type = "pdf", "application/pdf"
+            else:
+                file_bytes = create_docx_bytes(st.session_state["last_result"])
+                file_ext, mime_type = "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+            with col_dl:
                 st.download_button(
-                    label=f"📥 Download {file_ext.upper()}",
+                    label=f"📥 Download {fmt}",
                     data=file_bytes,
                     file_name=f"{base_name}_study_guide.{file_ext}",
                     mime=mime_type,
                     type="primary",
                     use_container_width=True
                 )
+            with col_arrow:
+                with st.popover("▾", use_container_width=True):
+                    chosen = st.radio(
+                        "Choose Download Format:",
+                        ["PDF", "DOCX"],
+                        captions=["Clean formatted PDF", "Opens in Google Docs & Word"],
+                        index=0 if fmt == "PDF" else 1
+                    )
+                    if chosen != fmt:
+                        st.session_state["export_fmt"] = chosen
+                        st.rerun()
 
         if generate_clicked:
             with st.spinner("Reading PDF pages with Gemini AI..."):
@@ -175,7 +205,7 @@ if uploaded_file is not None:
 
                     st.session_state["last_result"] = response.text
                     st.session_state["last_filename"] = uploaded_file.name.replace(".pdf", "")
-                    st.rerun()  # Refreshes top row immediately so the bold Download button appears right next to Generate!
+                    st.rerun()
 
                 except Exception as e:
                     st.error(f"Something went wrong: {e}")
