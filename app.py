@@ -106,16 +106,24 @@ if uploaded_file is not None:
                         limiter["count"] += 1
                     render_usage_badge()
 
-                    st.success("Done!")
-                    st.download_button(
-                        label="📥 Download Study Guide (.md)",
-                        data=response.text,
-                        file_name=f"{uploaded_file.name.replace('.pdf', '')}_study_guide.md",
-                        mime="text/markdown"
-                    )
+                    # Save result in session_state so it stays visible even after clicking Download!
+                    st.session_state["last_result"] = response.text
+                    st.session_state["last_filename"] = uploaded_file.name.replace(".pdf", "")
 
                 except Exception as e:
                     st.error(f"Something went wrong: {e}")
                 finally:
                     if os.path.exists(tmp_path):
                         os.remove(tmp_path)
+
+        # Display the study guide AND the download button right below it
+        if "last_result" in st.session_state:
+            st.success("Study Guide Ready!")
+            st.markdown(st.session_state["last_result"])
+            st.download_button(
+                label="📥 Download Study Guide (.txt)",
+                data=st.session_state["last_result"].replace("**", ""),
+                file_name=f"{st.session_state['last_filename']}_study_guide.txt",
+                mime="text/plain"
+            )
+
