@@ -76,19 +76,15 @@ def create_pdf_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaways
             pdf.ln(3)
         elif line.startswith(("* ", "- ")):
             item = line[2:].replace("**", "")
+            pdf.set_text_color(35, 42, 60)
+            pdf.set_font("Helvetica", "", 11)
             if ":" in item and len(item.split(":")[0]) < 65:
                 lead, rest = item.split(":", 1)
-                pdf.set_text_color(30, 58, 138)
-                pdf.set_font("Helvetica", "B", 11)
-                pdf.write(6.5, f"- {lead}:")
-                pdf.set_text_color(45, 50, 62)
-                pdf.set_font("Helvetica", "", 11)
-                pdf.multi_cell(w=pdf.epw, h=6.5, text=rest)
+                pdf.multi_cell(w=pdf.epw, h=6.5, text=f"**- {lead}:**{rest}", markdown=True)
             else:
-                pdf.set_text_color(45, 50, 62)
-                pdf.set_font("Helvetica", "", 11)
                 pdf.multi_cell(w=pdf.epw, h=6.5, text=f"- {item}")
             pdf.ln(2.5)
+
         else:
             pdf.set_text_color(45, 50, 62)
             pdf.set_font("Helvetica", "", 11)
