@@ -21,15 +21,28 @@ if time.time() > limiter["reset_time"]:
     limiter["count"] = 0
     limiter["reset_time"] = time.time() + 3600
 
-# Secret VIP bypass in the sidebar so you never lock yourself out
+# Secret VIP bypass in the sidebar
 vip_code = st.sidebar.text_input("VIP Passcode (Optional)", type="password")
-is_vip = (vip_code == "vantage15")  # Change this password if you want
-MAX_HOURLY_PDFS = 15
+is_vip = (vip_code == "vantage15")
+MAX_HOURLY_PDFS = 5  # Set to 5 so you can test it quickly; raise to 15-20 before sharing publicly
 
 st.title("⚡ AP PDF Study Engine")
 st.caption("Drop any digital or scanned textbook PDF (like AMSCO) to get instant key takeaways and practice questions.")
 
-# Mode selector so students get more than a basic summary
+# Live usage indicator so users (and you) can see remaining quota in real time
+usage_badge = st.empty()
+
+def render_usage_badge():
+    if is_vip:
+        usage_badge.info("👑 **VIP Mode Active:** Unlimited PDF generations")
+    else:
+        remaining = max(0, MAX_HOURLY_PDFS - limiter["count"])
+        minutes_left = max(1, int((limiter["reset_time"] - time.time()) // 60) + 1)
+        usage_badge.caption(f"⚡ **Free Community Pool:** {remaining} of {MAX_HOURLY_PDFS} generations left this hour (resets in ~{minutes_left}m)")
+
+render_usage_badge()
+
+# Mode selector
 mode = st.selectbox(
     "Choose Study Mode:",
     [
@@ -46,7 +59,7 @@ if uploaded_file is not None:
         st.error("Missing GEMINI_API_KEY! Add it to your .env file or Streamlit Secrets.")
     else:
         if not is_vip and limiter["count"] >= MAX_HOURLY_PDFS:
-            minutes_left = int((limiter["reset_time"] - time.time()) // 60) + 1
+            minutes_left = max(1, int((limiter["reset_time"] - time.time()) // 60) + 1)
             st.warning(f"Hourly free limit reached ({MAX_HOURLY_PDFS} PDFs/hr). Resets in ~{minutes_left} min!")
             st.stop()
 
@@ -84,9 +97,11 @@ if uploaded_file is not None:
                     )
                     client.files.delete(name=gemini_file.name)
 
-                    st.success("Done!")
                     if not is_vip:
                         limiter["count"] += 1
+                    render_usage_badge()  # Updates the counter on screen immediately!
+
+                    st.success("Done!")
                     st.markdown(response.text)
                 except Exception as e:
                     st.error(f"Something went wrong: {e}")
