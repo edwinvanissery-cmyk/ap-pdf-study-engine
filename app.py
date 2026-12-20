@@ -23,7 +23,8 @@ if time.time() > limiter["reset_time"]:
     limiter["reset_time"] = time.time() + 3600
 
 # Secret VIP bypass in the sidebar (password is hidden in Streamlit Secrets, NOT in GitHub code!)
-vip_code = st.sidebar.text_input("VIP Passcode (Optional)", type="password")
+with st.sidebar.expander("Admin Access"):
+    vip_code = st.text_input("Passcode", type="password")
 is_vip = bool(VIP_PASSCODE and vip_code == VIP_PASSCODE)
 MAX_HOURLY_PDFS = 15
 
