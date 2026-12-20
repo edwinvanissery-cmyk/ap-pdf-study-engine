@@ -24,7 +24,7 @@ if time.time() > limiter["reset_time"]:
 # Secret VIP bypass in the sidebar
 vip_code = st.sidebar.text_input("VIP Passcode (Optional)", type="password")
 is_vip = (vip_code == "vantage15")
-MAX_HOURLY_PDFS = 5  # Set to 5 so you can test it quickly; raise to 15-20 before sharing publicly
+MAX_HOURLY_PDFS = 15  # Set to 5 so you can test it quickly; raise to 15-20 before sharing publicly
 
 st.title("⚡ AP PDF Study Engine")
 st.caption("Drop any digital or scanned textbook PDF (like AMSCO) to get instant key takeaways and practice questions.")
