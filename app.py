@@ -31,44 +31,79 @@ with st.sidebar.expander("Admin Access"):
 is_vip = bool(VIP_PASSCODE and vip_code == VIP_PASSCODE)
 MAX_HOURLY_PDFS = 15
 
-def create_pdf_bytes(text):
-    """Converts study guide into a clean, formatted PDF without margin cursor bugs."""
+def create_pdf_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaways"):
+    """Generates a styled, easy-to-read AP study sheet PDF."""
     pdf = FPDF()
+    pdf.set_margins(18, 18, 18)
     pdf.add_page()
-    pdf.set_auto_page_break(auto=True, margin=15)
-    
-    # Normalize special Unicode punctuation so standard Helvetica font renders cleanly
+    pdf.set_auto_page_break(auto=True, margin=18)
+
+    # Top dark-indigo header banner
+    pdf.set_fill_color(24, 30, 54)
+    pdf.rect(0, 0, 210, 34, style="F")
+    pdf.set_xy(18, 9)
+    pdf.set_text_color(140, 170, 255)
+    pdf.set_font("Helvetica", "B", 9)
+    pdf.cell(0, 5, study_mode.upper(), new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_x(18)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 15)
+    clean_title = doc_title.encode("latin-1", "ignore").decode("latin-1")[:55]
+    pdf.cell(0, 9, clean_title, new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_y(42)
+
     clean = (
         text.replace("•", "-")
-        .replace("’", "'")
-        .replace("‘", "'")
-        .replace("“", '"')
-        .replace("”", '"')
-        .replace("—", "-")
-        .replace("–", "-")
-    )
-    # Strip any remaining non-latin1 characters safely
-    clean = clean.encode("latin-1", "ignore").decode("latin-1")
+        .replace("’", "'").replace("‘", "'")
+        .replace("“", '"').replace("”", '"')
+        .replace("—", "-").replace("–", "-")
+    ).encode("latin-1", "ignore").decode("latin-1")
 
     for line in clean.splitlines():
         line = line.strip()
-        pdf.set_x(pdf.l_margin)  # Always reset cursor to left margin!
+        pdf.set_x(pdf.l_margin)
         if not line or line == "---":
-            pdf.ln(4)
+            pdf.ln(3)
         elif line.startswith("### "):
+            pdf.ln(3)
+            pdf.set_text_color(24, 30, 54)
             pdf.set_font("Helvetica", "B", 13)
-            pdf.multi_cell(w=pdf.epw, h=8, text=line.replace("### ", "").replace("**", ""))
+            pdf.multi_cell(w=pdf.epw, h=7, text=line.replace("### ", "").replace("**", ""))
+            pdf.set_draw_color(210, 216, 232)
+            pdf.line(pdf.l_margin, pdf.get_y() + 1, 210 - pdf.r_margin, pdf.get_y() + 1)
+            pdf.ln(3)
         elif line.startswith(("* ", "- ")):
-            pdf.set_font("Helvetica", "", 11)
-            pdf.multi_cell(w=pdf.epw, h=6, text="  - " + line[2:].replace("**", ""))
+            item = line[2:].replace("**", "")
+            if ":" in item and len(item.split(":")[0]) < 65:
+                lead, rest = item.split(":", 1)
+                pdf.set_text_color(30, 58, 138)
+                pdf.set_font("Helvetica", "B", 11)
+                pdf.write(6.5, f"- {lead}:")
+                pdf.set_text_color(45, 50, 62)
+                pdf.set_font("Helvetica", "", 11)
+                pdf.multi_cell(w=pdf.epw, h=6.5, text=rest)
+            else:
+                pdf.set_text_color(45, 50, 62)
+                pdf.set_font("Helvetica", "", 11)
+                pdf.multi_cell(w=pdf.epw, h=6.5, text=f"- {item}")
+            pdf.ln(2.5)
         else:
+            pdf.set_text_color(45, 50, 62)
             pdf.set_font("Helvetica", "", 11)
-            pdf.multi_cell(w=pdf.epw, h=6, text=line.replace("**", ""))
+            pdf.multi_cell(w=pdf.epw, h=6.5, text=line.replace("**", ""))
+            pdf.ln(2)
+
     return bytes(pdf.output())
 
-def create_docx_bytes(text):
+def create_docx_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaways"):
     """Converts study guide into a clean .docx file (opens natively in Google Docs & Word)."""
     doc = Document()
+    doc.add_heading(doc_title, level=1)
+    subtitle = doc.add_paragraph(study_mode.upper())
+    subtitle.runs[0].bold = True
+
     for line in text.splitlines():
         line = line.strip()
         if not line or line == "---":
@@ -76,12 +111,22 @@ def create_docx_bytes(text):
         elif line.startswith("### "):
             doc.add_heading(line.replace("### ", "").replace("**", ""), level=2)
         elif line.startswith(("* ", "- ")):
-            doc.add_paragraph(line[2:].replace("**", ""), style="List Bullet")
+            item = line[2:].replace("**", "")
+            p = doc.add_paragraph(style="List Bullet")
+            if ":" in item and len(item.split(":")[0]) < 65:
+                lead, rest = item.split(":", 1)
+                run_lead = p.add_run(f"{lead}:")
+                run_lead.bold = True
+                p.add_run(rest)
+            else:
+                p.add_run(item)
         else:
             doc.add_paragraph(line.replace("**", ""))
+
     buffer = io.BytesIO()
     doc.save(buffer)
     return buffer.getvalue()
+
 
 st.title("⚡ AP PDF Study Engine")
 st.caption("Drop any digital or scanned textbook PDF (like AMSCO) to get instant key takeaways and practice questions.")
@@ -138,11 +183,12 @@ if uploaded_file is not None:
             fmt = st.session_state["export_fmt"]
 
             if fmt == "PDF":
-                file_bytes = create_pdf_bytes(st.session_state["last_result"])
+                file_bytes = create_pdf_bytes(st.session_state["last_result"], base_name, mode)
                 file_ext, mime_type = "pdf", "application/pdf"
             else:
-                file_bytes = create_docx_bytes(st.session_state["last_result"])
+                file_bytes = create_docx_bytes(st.session_state["last_result"], base_name, mode)
                 file_ext, mime_type = "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
 
             with col_dl:
                 st.download_button(
