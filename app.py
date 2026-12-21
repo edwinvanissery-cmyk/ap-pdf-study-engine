@@ -1,53 +1,237 @@
+
 import os
 import io
 import time
 import tempfile
+import base64
 import streamlit as st
 from dotenv import load_dotenv
 from google import genai
 from fpdf import FPDF
 from docx import Document
 
-# Load private keys from .env locally or Streamlit Secrets in the cloud
 load_dotenv()
 API_KEY = os.getenv("GEMINI_API_KEY")
 VIP_PASSCODE = os.getenv("VIP_PASSCODE")
 
 st.set_page_config(
-    page_title="AP PDF Study Engine",
+    page_title="AP PDF Study Engine | Vantage Studio",
     page_icon="⚡",
     layout="centered",
     initial_sidebar_state="collapsed"
 )
 
-# Global server-side limiter (survives page refreshes across all visitors)
+st.markdown("""
+<style>
+    :root {
+        --vantage-purple: #9565f5;
+        --vantage-purple-dark: #7545d6;
+        --vantage-bg: #11100f;
+        --vantage-card: #1b1a19;
+        --vantage-border: #35312f;
+        --vantage-text: #f4f1f8;
+        --vantage-muted: #a39da8;
+    }
+
+    .stApp, [data-testid="stAppViewContainer"] {
+        background: var(--vantage-bg);
+        color: var(--vantage-text);
+    }
+
+    [data-testid="stHeader"] {
+        background: transparent;
+    }
+
+    .block-container {
+        max-width: 850px;
+        padding-top: 2.5rem;
+        padding-bottom: 3rem;
+    }
+
+    h1, h2, h3, p, label {
+        color: var(--vantage-text);
+    }
+
+    .brand-header {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        margin-bottom: 35px;
+    }
+
+    .brand-header img {
+        width: 38px;
+        height: 38px;
+        object-fit: contain;
+    }
+
+    .brand-name {
+        font-size: 17px;
+        font-weight: 800;
+        letter-spacing: -0.4px;
+        color: #f4f1f8;
+    }
+
+    .app-heading {
+        font-size: 2.15rem;
+        font-weight: 800;
+        letter-spacing: -1.2px;
+        margin-bottom: 7px;
+        color: #f4f1f8;
+    }
+
+    .app-description {
+        color: var(--vantage-muted);
+        font-size: 0.92rem;
+        line-height: 1.6;
+        margin-bottom: 23px;
+    }
+
+    .stButton > button,
+    .stDownloadButton > button {
+        background: var(--vantage-purple-dark);
+        color: white;
+        border: 1px solid var(--vantage-purple-dark);
+        border-radius: 9px;
+        font-weight: 650;
+        transition: 0.2s ease;
+    }
+
+    .stButton > button:hover,
+    .stDownloadButton > button:hover {
+        background: var(--vantage-purple);
+        border-color: var(--vantage-purple);
+        color: white;
+    }
+
+    .stButton > button:focus,
+    .stDownloadButton > button:focus {
+        box-shadow: 0 0 0 2px rgba(149, 101, 245, 0.35);
+        border-color: var(--vantage-purple);
+        color: white;
+    }
+
+    [data-testid="stFileUploader"] {
+        background: var(--vantage-card);
+        border: 1px solid #3a343e;
+        border-radius: 13px;
+        padding: 12px;
+    }
+
+    [data-testid="stFileUploaderDropzone"] {
+        background: #211f20;
+        border: 1px dashed #51445e;
+        border-radius: 10px;
+    }
+
+    [data-testid="stFileUploaderDropzone"]:hover {
+        border-color: var(--vantage-purple);
+    }
+
+    [data-testid="stMetric"] {
+        background: var(--vantage-card);
+        border: 1px solid var(--vantage-border);
+        border-radius: 12px;
+        padding: 15px 17px;
+    }
+
+    [data-testid="stMetricLabel"] {
+        color: #aaa1b2;
+    }
+
+    [data-testid="stMetricValue"] {
+        color: var(--vantage-text);
+    }
+
+    [data-testid="stTextArea"] textarea,
+    [data-testid="stTextInput"] input {
+        background: #211f20;
+        color: white;
+        border: 1px solid var(--vantage-border);
+        border-radius: 8px;
+    }
+
+    [data-testid="stAlert"] {
+        border-radius: 10px;
+    }
+
+    [data-testid="stProgressBar"] > div > div {
+        background-color: var(--vantage-purple);
+    }
+
+    [data-testid="stSidebar"] {
+        background: #171514;
+    }
+
+    hr {
+        border-color: var(--vantage-border);
+    }
+
+    @media (max-width: 650px) {
+        .block-container {
+            padding-top: 1.5rem;
+        }
+
+        .app-heading {
+            font-size: 1.75rem;
+        }
+
+        .brand-header {
+            margin-bottom: 27px;
+        }
+    }
+</style>
+""", unsafe_allow_html=True)
+
+logo_path = "vantage-studio-v-logo.png"
+
+if os.path.exists(logo_path):
+    with open(logo_path, "rb") as logo_file:
+        logo_data = base64.b64encode(logo_file.read()).decode()
+
+    st.markdown(f"""
+    <div class="brand-header">
+        <img src="data:image/png;base64,{logo_data}">
+        <span class="brand-name">VANTAGE STUDIO</span>
+    </div>
+    """, unsafe_allow_html=True)
+else:
+    st.markdown("""
+    <div class="brand-header">
+        <span style="font-size:30px;font-weight:900;color:#9565f5;">V</span>
+        <span class="brand-name">VANTAGE STUDIO</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+
 @st.cache_resource
 def get_global_limiter():
     return {"count": 0, "reset_time": time.time() + 3600}
 
+
 limiter = get_global_limiter()
+
 if time.time() > limiter["reset_time"]:
     limiter["count"] = 0
     limiter["reset_time"] = time.time() + 3600
 
-# Secret VIP bypass in the sidebar
 with st.sidebar.expander("Admin Access"):
     vip_code = st.text_input("Passcode", type="password")
+
 is_vip = bool(VIP_PASSCODE and vip_code == VIP_PASSCODE)
 MAX_HOURLY_PDFS = 15
 
+
 def create_pdf_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaways"):
-    """Generates a styled, easy-to-read AP study sheet PDF."""
     pdf = FPDF()
     pdf.set_margins(18, 18, 18)
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=18)
 
-    # Top dark-indigo header banner
-    pdf.set_fill_color(24, 30, 54)
+    pdf.set_fill_color(35, 25, 55)
     pdf.rect(0, 0, 210, 34, style="F")
     pdf.set_xy(18, 9)
-    pdf.set_text_color(140, 170, 255)
+    pdf.set_text_color(185, 150, 255)
     pdf.set_font("Helvetica", "B", 9)
     pdf.cell(0, 5, study_mode.upper(), new_x="LMARGIN", new_y="NEXT")
 
@@ -69,51 +253,82 @@ def create_pdf_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaways
     for line in clean.splitlines():
         line = line.strip()
         pdf.set_x(pdf.l_margin)
+
         if not line or line == "---":
             pdf.ln(3)
+
         elif line.startswith("### "):
             pdf.ln(3)
-            pdf.set_text_color(24, 30, 54)
+            pdf.set_text_color(105, 65, 170)
             pdf.set_font("Helvetica", "B", 13)
-            pdf.multi_cell(w=pdf.epw, h=7, text=line.replace("### ", "").replace("**", ""))
+            pdf.multi_cell(
+                w=pdf.epw,
+                h=7,
+                text=line.replace("### ", "").replace("**", "")
+            )
             pdf.set_draw_color(210, 216, 232)
-            pdf.line(pdf.l_margin, pdf.get_y() + 1, 210 - pdf.r_margin, pdf.get_y() + 1)
+            pdf.line(
+                pdf.l_margin,
+                pdf.get_y() + 1,
+                210 - pdf.r_margin,
+                pdf.get_y() + 1
+            )
             pdf.ln(3)
+
         elif line.startswith(("* ", "- ")):
             item = line[2:].replace("**", "")
             pdf.set_text_color(35, 42, 60)
             pdf.set_font("Helvetica", "", 11)
+
             if ":" in item and len(item.split(":")[0]) < 65:
                 lead, rest = item.split(":", 1)
-                pdf.multi_cell(w=pdf.epw, h=6.5, text=f"**- {lead}:**{rest}", markdown=True)
+                pdf.multi_cell(
+                    w=pdf.epw,
+                    h=6.5,
+                    text=f"**- {lead}:**{rest}",
+                    markdown=True
+                )
             else:
                 pdf.multi_cell(w=pdf.epw, h=6.5, text=f"- {item}")
+
             pdf.ln(2.5)
 
         else:
             pdf.set_text_color(45, 50, 62)
             pdf.set_font("Helvetica", "", 11)
-            pdf.multi_cell(w=pdf.epw, h=6.5, text=line.replace("**", ""))
+            pdf.multi_cell(
+                w=pdf.epw,
+                h=6.5,
+                text=line.replace("**", "")
+            )
             pdf.ln(2)
 
     return bytes(pdf.output())
 
+
 def create_docx_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaways"):
-    """Converts study guide into a clean .docx file (opens natively in Google Docs & Word)."""
     doc = Document()
     doc.add_heading(doc_title, level=1)
+
     subtitle = doc.add_paragraph(study_mode.upper())
     subtitle.runs[0].bold = True
 
     for line in text.splitlines():
         line = line.strip()
+
         if not line or line == "---":
             continue
+
         elif line.startswith("### "):
-            doc.add_heading(line.replace("### ", "").replace("**", ""), level=2)
+            doc.add_heading(
+                line.replace("### ", "").replace("**", ""),
+                level=2
+            )
+
         elif line.startswith(("* ", "- ")):
             item = line[2:].replace("**", "")
             p = doc.add_paragraph(style="List Bullet")
+
             if ":" in item and len(item.split(":")[0]) < 65:
                 lead, rest = item.split(":", 1)
                 run_lead = p.add_run(f"{lead}:")
@@ -121,6 +336,7 @@ def create_docx_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaway
                 p.add_run(rest)
             else:
                 p.add_run(item)
+
         else:
             doc.add_paragraph(line.replace("**", ""))
 
@@ -129,10 +345,15 @@ def create_docx_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaway
     return buffer.getvalue()
 
 
-st.title("⚡ AP PDF Study Engine")
-st.caption("Drop any digital or scanned textbook PDF (like AMSCO) to get instant key takeaways and practice questions.")
+st.markdown("""
+<div class="app-heading">📚 AP PDF Study Engine</div>
+<div class="app-description">
+Drop any digital or scanned textbook PDF to get instant key takeaways and practice questions.
+</div>
+""", unsafe_allow_html=True)
 
 usage_badge = st.empty()
+
 
 def render_usage_badge():
     if is_vip:
@@ -140,10 +361,20 @@ def render_usage_badge():
     else:
         remaining = max(0, MAX_HOURLY_PDFS - limiter["count"])
         minutes_left = max(1, int((limiter["reset_time"] - time.time()) // 60) + 1)
+
         if remaining > 0:
-            usage_badge.info(f"⚡ **Free Community Pool:** **{remaining} / {MAX_HOURLY_PDFS}** generations remaining this hour *(resets in ~{minutes_left} min)*")
+            usage_badge.info(
+                f"⚡ **Free Community Pool:** "
+                f"**{remaining} / {MAX_HOURLY_PDFS}** generations remaining this hour "
+                f"*(resets in ~{minutes_left} min)*"
+            )
         else:
-            usage_badge.warning(f"⏳ **Hourly Limit Reached:** **0 / {MAX_HOURLY_PDFS}** generations left *(resets in ~{minutes_left} min)*")
+            usage_badge.warning(
+                f"⏳ **Hourly Limit Reached:** "
+                f"**0 / {MAX_HOURLY_PDFS}** generations left "
+                f"*(resets in ~{minutes_left} min)*"
+            )
+
 
 render_usage_badge()
 
@@ -161,35 +392,52 @@ uploaded_file = st.file_uploader("Upload your PDF", type=["pdf"])
 if uploaded_file is not None:
     if not API_KEY:
         st.error("Missing GEMINI_API_KEY! Add it to your .env file or Streamlit Secrets.")
+
     else:
         if not is_vip and limiter["count"] >= MAX_HOURLY_PDFS:
             minutes_left = max(1, int((limiter["reset_time"] - time.time()) // 60) + 1)
-            st.warning(f"Hourly free limit reached ({MAX_HOURLY_PDFS} PDFs/hr). Resets in ~{minutes_left} min!")
+            st.warning(
+                f"Hourly free limit reached ({MAX_HOURLY_PDFS} PDFs/hr). "
+                f"Resets in ~{minutes_left} min!"
+            )
             st.stop()
 
         if "export_fmt" not in st.session_state:
             st.session_state["export_fmt"] = "PDF"
 
-        # Top Action Bar: Shows ONLY Generate button initially; reveals [ Download PDF | ▾ ] after generation!
         if "last_result" in st.session_state:
             col_gen, col_dl, col_arrow = st.columns([1.6, 1.5, 0.35], gap="small")
         else:
             col_gen = st.container()
 
         with col_gen:
-            generate_clicked = st.button("⚡ Generate Study Guide", type="primary", use_container_width=True)
+            generate_clicked = st.button(
+                "⚡ Generate Study Guide",
+                type="primary",
+                use_container_width=True
+            )
 
         if "last_result" in st.session_state:
             base_name = st.session_state["last_filename"]
             fmt = st.session_state["export_fmt"]
 
             if fmt == "PDF":
-                file_bytes = create_pdf_bytes(st.session_state["last_result"], base_name, mode)
-                file_ext, mime_type = "pdf", "application/pdf"
-            else:
-                file_bytes = create_docx_bytes(st.session_state["last_result"], base_name, mode)
-                file_ext, mime_type = "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                file_bytes = create_pdf_bytes(
+                    st.session_state["last_result"],
+                    base_name,
+                    mode
+                )
+                file_ext = "pdf"
+                mime_type = "application/pdf"
 
+            else:
+                file_bytes = create_docx_bytes(
+                    st.session_state["last_result"],
+                    base_name,
+                    mode
+                )
+                file_ext = "docx"
+                mime_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
             with col_dl:
                 st.download_button(
@@ -200,14 +448,19 @@ if uploaded_file is not None:
                     type="primary",
                     use_container_width=True
                 )
+
             with col_arrow:
                 with st.popover("▾", use_container_width=True):
                     chosen = st.radio(
                         "Choose Download Format:",
                         ["PDF", "DOCX"],
-                        captions=["Clean formatted PDF", "Opens in Google Docs & Word"],
+                        captions=[
+                            "Clean formatted PDF",
+                            "Opens in Google Docs & Word"
+                        ],
                         index=0 if fmt == "PDF" else 1
                     )
+
                     if chosen != fmt:
                         st.session_state["export_fmt"] = chosen
                         st.rerun()
@@ -220,6 +473,7 @@ if uploaded_file is not None:
 
                 try:
                     client = genai.Client(api_key=API_KEY)
+
                     with open(tmp_path, "rb") as f:
                         gemini_file = client.files.upload(
                             file=f,
@@ -244,10 +498,12 @@ if uploaded_file is not None:
                         model="gemini-3.5-flash-lite",
                         contents=[gemini_file, prompts[mode]]
                     )
+
                     client.files.delete(name=gemini_file.name)
 
                     if not is_vip:
                         limiter["count"] += 1
+
                     render_usage_badge()
 
                     st.session_state["last_result"] = response.text
@@ -256,6 +512,7 @@ if uploaded_file is not None:
 
                 except Exception as e:
                     st.error(f"Something went wrong: {e}")
+
                 finally:
                     if os.path.exists(tmp_path):
                         os.remove(tmp_path)
