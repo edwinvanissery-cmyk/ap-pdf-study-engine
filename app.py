@@ -111,6 +111,59 @@ st.markdown("""
         color: white;
     }
 
+    @keyframes upgradeGlow {
+        0%, 100% {
+            box-shadow: 0 0 5px rgba(149, 101, 245, 0.25),
+                        0 0 12px rgba(149, 101, 245, 0.12);
+        }
+        50% {
+            box-shadow: 0 0 12px rgba(149, 101, 245, 0.55),
+                        0 0 25px rgba(149, 101, 245, 0.25);
+        }
+    }
+
+    div.st-key-upgrade_entry button {
+        background: linear-gradient(100deg, #7545d6, #9565f5);
+        border: 1px solid #a982ff;
+        color: white;
+        font-weight: 750;
+        animation: upgradeGlow 2.5s ease-in-out infinite;
+        transition: 0.2s ease;
+    }
+
+    div.st-key-upgrade_entry button:hover {
+        background: linear-gradient(100deg, #9565f5, #aa83ff);
+        border-color: #c0a5ff;
+        transform: translateY(-2px);
+        box-shadow: 0 0 18px rgba(149, 101, 245, 0.65);
+    }
+
+    .upgrade-card {
+        background: #1b1a19;
+        border: 1px solid #35312f;
+        border-radius: 14px;
+        padding: 22px;
+        height: 100%;
+    }
+
+    .upgrade-card.pro {
+        border-color: #9565f5;
+        background: linear-gradient(145deg, #211b30, #1b1a19);
+    }
+
+    .upgrade-price {
+        font-size: 2rem;
+        font-weight: 800;
+        color: #f4f1f8;
+        margin: 8px 0 15px;
+    }
+
+    .upgrade-muted {
+        color: #a39da8;
+        font-size: 0.88rem;
+        line-height: 1.6;
+    }
+
     [data-testid="stFileUploader"] {
         background: var(--vantage-card);
         border: 1px solid #3a343e;
@@ -202,6 +255,95 @@ else:
         <span class="brand-name">VANTAGE STUDIO</span>
     </div>
     """, unsafe_allow_html=True)
+
+
+if st.query_params.get("page") == "upgrade":
+    st.markdown("""
+    <div style="text-align:center; margin-top:15px;">
+        <div style="color:#9565f5;font-weight:750;letter-spacing:1px;">
+            VANTAGE STUDIO
+        </div>
+        <h1 style="font-size:2.2rem;margin-bottom:5px;">
+            AP Study Engine Pro
+        </h1>
+        <p style="color:#a39da8;">
+            More powerful tools for your studying.
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.divider()
+
+    free_col, pro_col = st.columns(2, gap="medium")
+
+    with free_col:
+        st.markdown("""
+        <div class="upgrade-card">
+            <h3>Free</h3>
+            <div class="upgrade-price">
+                $0 <span style="font-size:14px;font-weight:400;">/ month</span>
+            </div>
+            <p class="upgrade-muted">
+                Everything currently available in AP Study Engine.
+            </p>
+            <hr>
+            <p>✓ 5 high-impact key takeaways</p>
+            <p>✓ 3 MCQs + 1 SAQ</p>
+            <p>✓ Simplified explanations</p>
+            <p>✓ PDF and DOCX exports</p>
+            <p>✓ Shared hourly generation limit</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with pro_col:
+        st.markdown("""
+        <div class="upgrade-card pro">
+            <div style="color:#b99aff;font-weight:750;font-size:12px;">
+                VANTAGE PRO
+            </div>
+            <h3>Pro</h3>
+            <div class="upgrade-price">
+                $3.99 <span style="font-size:14px;font-weight:400;">/ month</span>
+            </div>
+            <p class="upgrade-muted">
+                Planned additional study capabilities.
+            </p>
+            <hr>
+            <p>✦ Expanded practice question sets</p>
+            <p>✦ Interactive answer checking</p>
+            <p>✦ More detailed explanations</p>
+            <p>✦ Additional study tools</p>
+            <p>✦ Expanded usage limits</p>
+            <div style="margin-top:15px;color:#b99aff;font-size:12px;">
+                Planned features — not available yet.
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    st.info(
+        "Pro subscriptions are not available yet. "
+        "We're preparing the payment system and additional features."
+    )
+
+    if st.button("← Back to AP Study Engine", use_container_width=True):
+        st.query_params.clear()
+        st.rerun()
+
+    st.stop()
+
+
+upgrade_col, = st.columns([1])
+
+with upgrade_col:
+    if st.button(
+        "✦  Explore AP Study Engine Pro",
+        key="upgrade_entry",
+        use_container_width=True
+    ):
+        st.query_params["page"] = "upgrade"
+        st.rerun()
 
 
 @st.cache_resource
