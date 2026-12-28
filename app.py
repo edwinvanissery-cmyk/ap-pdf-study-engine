@@ -1,4 +1,3 @@
-
 import os
 import io
 import time
@@ -9,10 +8,16 @@ from dotenv import load_dotenv
 from google import genai
 from fpdf import FPDF
 from docx import Document
+from supabase import create_client
 
 load_dotenv()
-API_KEY = os.getenv("GEMINI_API_KEY")
-VIP_PASSCODE = os.getenv("VIP_PASSCODE")
+
+API_KEY = os.getenv("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY")
+VIP_PASSCODE = os.getenv("VIP_PASSCODE") or st.secrets.get("VIP_PASSCODE")
+SUPABASE_URL = st.secrets.get("SUPABASE_URL")
+SUPABASE_SECRET_KEY = st.secrets.get("SUPABASE_SECRET_KEY")
+
+APP_ID = "ap"
 
 st.set_page_config(
     page_title="AP PDF Study Engine | Vantage Studio",
@@ -38,9 +43,7 @@ st.markdown("""
         color: var(--vantage-text);
     }
 
-    [data-testid="stHeader"] {
-        background: transparent;
-    }
+    [data-testid="stHeader"] { background: transparent; }
 
     .block-container {
         max-width: 850px;
@@ -48,9 +51,7 @@ st.markdown("""
         padding-bottom: 3rem;
     }
 
-    h1, h2, h3, p, label {
-        color: var(--vantage-text);
-    }
+    h1, h2, h3, p, label { color: var(--vantage-text); }
 
     .brand-header {
         display: flex;
@@ -87,8 +88,7 @@ st.markdown("""
         margin-bottom: 23px;
     }
 
-    .stButton > button,
-    .stDownloadButton > button {
+    .stButton > button, .stDownloadButton > button {
         background: var(--vantage-purple-dark);
         color: white;
         border: 1px solid var(--vantage-purple-dark);
@@ -97,15 +97,13 @@ st.markdown("""
         transition: 0.2s ease;
     }
 
-    .stButton > button:hover,
-    .stDownloadButton > button:hover {
+    .stButton > button:hover, .stDownloadButton > button:hover {
         background: var(--vantage-purple);
         border-color: var(--vantage-purple);
         color: white;
     }
 
-    .stButton > button:focus,
-    .stDownloadButton > button:focus {
+    .stButton > button:focus, .stDownloadButton > button:focus {
         box-shadow: 0 0 0 2px rgba(149, 101, 245, 0.35);
         border-color: var(--vantage-purple);
         color: white;
@@ -136,6 +134,49 @@ st.markdown("""
         border-color: #c0a5ff;
         transform: translateY(-2px);
         box-shadow: 0 0 18px rgba(149, 101, 245, 0.65);
+    }
+
+    @keyframes loginGlow {
+        0%, 100% {
+            box-shadow: 0 0 0 1px rgba(149,101,245,.22),
+                        0 0 18px rgba(149,101,245,.12);
+            border-color: rgba(149,101,245,.55);
+        }
+        50% {
+            box-shadow: 0 0 0 1px rgba(149,101,245,.42),
+                        0 0 28px rgba(149,101,245,.24);
+            border-color: rgba(185,154,255,.9);
+        }
+    }
+
+    .st-key-vantage-login-card [data-testid="stVerticalBlockBorderWrapper"] {
+        border: 1px solid rgba(149,101,245,.65);
+        border-radius: 16px;
+        background: linear-gradient(145deg, rgba(149,101,245,.12), rgba(27,26,25,.98) 58%);
+        animation: loginGlow 3.4s ease-in-out infinite;
+    }
+
+    .vantage-login-kicker {
+        color: #b99aff;
+        font-size: .72rem;
+        font-weight: 800;
+        letter-spacing: 1.3px;
+        text-transform: uppercase;
+        margin-bottom: .25rem;
+    }
+
+    .st-key-vantage-login-card .stButton > button {
+        background: linear-gradient(100deg, #7545d6, #9565f5);
+        border: 1px solid #b99aff;
+        box-shadow: 0 0 15px rgba(149,101,245,.28);
+        font-weight: 800;
+        min-height: 2.8rem;
+    }
+
+    .st-key-vantage-login-card .stButton > button:hover {
+        background: linear-gradient(100deg, #9565f5, #aa83ff);
+        box-shadow: 0 0 22px rgba(149,101,245,.55);
+        transform: translateY(-1px);
     }
 
     .upgrade-card {
@@ -188,13 +229,8 @@ st.markdown("""
         padding: 15px 17px;
     }
 
-    [data-testid="stMetricLabel"] {
-        color: #aaa1b2;
-    }
-
-    [data-testid="stMetricValue"] {
-        color: var(--vantage-text);
-    }
+    [data-testid="stMetricLabel"] { color: #aaa1b2; }
+    [data-testid="stMetricValue"] { color: var(--vantage-text); }
 
     [data-testid="stTextArea"] textarea,
     [data-testid="stTextInput"] input {
@@ -204,33 +240,26 @@ st.markdown("""
         border-radius: 8px;
     }
 
-    [data-testid="stAlert"] {
-        border-radius: 10px;
-    }
+    [data-testid="stAlert"] { border-radius: 10px; }
 
     [data-testid="stProgressBar"] > div > div {
         background-color: var(--vantage-purple);
     }
 
-    [data-testid="stSidebar"] {
-        background: #171514;
-    }
+    [data-testid="stSidebar"] { background: #171514; }
 
-    hr {
-        border-color: var(--vantage-border);
-    }
+    hr { border-color: var(--vantage-border); }
 
     @media (max-width: 650px) {
-        .block-container {
-            padding-top: 1.5rem;
-        }
+        .block-container { padding-top: 1.5rem; }
+        .app-heading { font-size: 1.75rem; }
+        .brand-header { margin-bottom: 27px; }
+    }
 
-        .app-heading {
-            font-size: 1.75rem;
-        }
-
-        .brand-header {
-            margin-bottom: 27px;
+    @media (prefers-reduced-motion: reduce) {
+        .st-key-vantage-login-card [data-testid="stVerticalBlockBorderWrapper"],
+        div.st-key-upgrade_entry button {
+            animation: none;
         }
     }
 </style>
@@ -255,6 +284,83 @@ else:
         <span class="brand-name">VANTAGE STUDIO</span>
     </div>
     """, unsafe_allow_html=True)
+
+
+@st.cache_resource
+def get_supabase_client():
+    if not SUPABASE_URL or not SUPABASE_SECRET_KEY:
+        return None
+    return create_client(SUPABASE_URL, SUPABASE_SECRET_KEY)
+
+
+supabase = get_supabase_client()
+
+
+def get_google_user_id():
+    if not st.user.is_logged_in:
+        return None
+
+    try:
+        claims = st.user
+        expires_at = claims.get("exp")
+        if expires_at and int(expires_at) <= int(time.time()):
+            st.logout()
+            return None
+
+        if claims.get("email_verified") is not True:
+            return None
+
+        return claims.get("sub")
+    except Exception:
+        return None
+
+
+google_user_id = get_google_user_id()
+user_email = st.user.get("email", "") if google_user_id else ""
+is_authenticated = bool(google_user_id)
+
+
+def get_daily_usage(user_id):
+    if not supabase:
+        raise RuntimeError("Supabase is not configured. Check SUPABASE_URL and SUPABASE_SECRET_KEY.")
+
+    response = supabase.rpc(
+        "get_google_daily_usage",
+        {"p_user_id": user_id, "p_app_id": APP_ID}
+    ).execute()
+
+    data = response.data
+    if isinstance(data, list):
+        data = data[0] if data else None
+    if not data:
+        return {"used": 0, "daily_limit": 2}
+
+    return {
+        "used": int(data.get("used", 0)),
+        "daily_limit": int(data.get("daily_limit", 2))
+    }
+
+
+def consume_daily_usage(user_id):
+    if not supabase:
+        raise RuntimeError("Supabase is not configured. Check SUPABASE_URL and SUPABASE_SECRET_KEY.")
+
+    response = supabase.rpc(
+        "consume_google_daily_usage",
+        {"p_user_id": user_id, "p_app_id": APP_ID}
+    ).execute()
+
+    data = response.data
+    if isinstance(data, list):
+        data = data[0] if data else None
+    if not data:
+        raise RuntimeError("Supabase returned an empty usage response.")
+
+    return {
+        "allowed": bool(data.get("allowed")),
+        "used": int(data.get("used", 0)),
+        "daily_limit": int(data.get("daily_limit", 2))
+    }
 
 
 if st.query_params.get("page") == "upgrade":
@@ -291,7 +397,7 @@ if st.query_params.get("page") == "upgrade":
             <p>✓ 3 MCQs + 1 SAQ</p>
             <p>✓ Simplified explanations</p>
             <p>✓ PDF and DOCX exports</p>
-            <p>✓ Shared hourly generation limit</p>
+            <p>✓ 2 generations per day</p>
         </div>
         """, unsafe_allow_html=True)
 
@@ -321,7 +427,6 @@ if st.query_params.get("page") == "upgrade":
         """, unsafe_allow_html=True)
 
     st.markdown("<br>", unsafe_allow_html=True)
-
     st.info(
         "Pro subscriptions are not available yet. "
         "We're preparing the payment system and additional features."
@@ -334,8 +439,30 @@ if st.query_params.get("page") == "upgrade":
     st.stop()
 
 
-upgrade_col, = st.columns([1])
+if not supabase:
+    st.error("Supabase is not configured. Add SUPABASE_URL and SUPABASE_SECRET_KEY to Streamlit Secrets.")
+    st.stop()
 
+with st.sidebar:
+    if is_authenticated:
+        st.caption(f"Signed in as {user_email}")
+        if st.button("Sign out", use_container_width=True):
+            st.logout()
+    else:
+        st.caption("Sign in when you're ready to generate a study guide.")
+
+    st.divider()
+
+    if st.button("✦ Explore Pro", use_container_width=True):
+        st.query_params["page"] = "upgrade"
+        st.rerun()
+
+    with st.expander("Admin Access"):
+        vip_code = st.text_input("Passcode", type="password", key="vip_passcode")
+
+is_vip = bool(VIP_PASSCODE and st.session_state.get("vip_passcode", "") == VIP_PASSCODE)
+
+upgrade_col, = st.columns([1])
 with upgrade_col:
     if st.button(
         "✦  Explore AP Study Engine Pro",
@@ -344,24 +471,6 @@ with upgrade_col:
     ):
         st.query_params["page"] = "upgrade"
         st.rerun()
-
-
-@st.cache_resource
-def get_global_limiter():
-    return {"count": 0, "reset_time": time.time() + 3600}
-
-
-limiter = get_global_limiter()
-
-if time.time() > limiter["reset_time"]:
-    limiter["count"] = 0
-    limiter["reset_time"] = time.time() + 3600
-
-with st.sidebar.expander("Admin Access"):
-    vip_code = st.text_input("Passcode", type="password")
-
-is_vip = bool(VIP_PASSCODE and vip_code == VIP_PASSCODE)
-MAX_HOURLY_PDFS = 15
 
 
 def create_pdf_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaways"):
@@ -382,7 +491,6 @@ def create_pdf_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaways
     pdf.set_font("Helvetica", "B", 15)
     clean_title = doc_title.encode("latin-1", "ignore").decode("latin-1")[:55]
     pdf.cell(0, 9, clean_title, new_x="LMARGIN", new_y="NEXT")
-
     pdf.set_y(42)
 
     clean = (
@@ -495,30 +603,35 @@ Drop any digital or scanned textbook PDF to get instant key takeaways and practi
 """, unsafe_allow_html=True)
 
 usage_badge = st.empty()
+usage_data = None
 
+if is_authenticated:
+    try:
+        usage_data = get_daily_usage(google_user_id)
+    except Exception as e:
+        st.error(f"Couldn't load your daily usage: {e}")
+        st.stop()
 
-def render_usage_badge():
     if is_vip:
         usage_badge.success("👑 **VIP MODE ACTIVE** — Unlimited PDF generations unlocked")
     else:
-        remaining = max(0, MAX_HOURLY_PDFS - limiter["count"])
-        minutes_left = max(1, int((limiter["reset_time"] - time.time()) // 60) + 1)
+        used = usage_data["used"]
+        daily_limit = usage_data["daily_limit"]
+        remaining = max(0, daily_limit - used)
 
         if remaining > 0:
             usage_badge.info(
-                f"⚡ **Free Community Pool:** "
-                f"**{remaining} / {MAX_HOURLY_PDFS}** generations remaining this hour "
-                f"*(resets in ~{minutes_left} min)*"
+                f"⚡ **Free daily usage:** **{remaining} / {daily_limit}** generations remaining."
             )
         else:
             usage_badge.warning(
-                f"⏳ **Hourly Limit Reached:** "
-                f"**0 / {MAX_HOURLY_PDFS}** generations left "
-                f"*(resets in ~{minutes_left} min)*"
+                f"⏳ **Daily limit reached:** **0 / {daily_limit}** generations remaining. Try again tomorrow."
             )
+elif is_vip:
+    usage_badge.success("👑 **VIP MODE ACTIVE** — Unlimited PDF generations unlocked")
+else:
+    usage_badge.info("Sign in with Google when you start your first generation. Free accounts get 2 generations per day.")
 
-
-render_usage_badge()
 
 mode = st.selectbox(
     "Choose Study Mode:",
@@ -536,13 +649,10 @@ if uploaded_file is not None:
         st.error("Missing GEMINI_API_KEY! Add it to your .env file or Streamlit Secrets.")
 
     else:
-        if not is_vip and limiter["count"] >= MAX_HOURLY_PDFS:
-            minutes_left = max(1, int((limiter["reset_time"] - time.time()) // 60) + 1)
-            st.warning(
-                f"Hourly free limit reached ({MAX_HOURLY_PDFS} PDFs/hr). "
-                f"Resets in ~{minutes_left} min!"
-            )
-            st.stop()
+        if is_authenticated and usage_data and not is_vip:
+            if usage_data["used"] >= usage_data["daily_limit"]:
+                st.warning("You've used both free generations for today. Your limit resets at midnight UTC.")
+                st.stop()
 
         if "export_fmt" not in st.session_state:
             st.session_state["export_fmt"] = "PDF"
@@ -567,16 +677,15 @@ if uploaded_file is not None:
                 file_bytes = create_pdf_bytes(
                     st.session_state["last_result"],
                     base_name,
-                    mode
+                    st.session_state.get("last_mode", mode)
                 )
                 file_ext = "pdf"
                 mime_type = "application/pdf"
-
             else:
                 file_bytes = create_docx_bytes(
                     st.session_state["last_result"],
                     base_name,
-                    mode
+                    st.session_state.get("last_mode", mode)
                 )
                 file_ext = "docx"
                 mime_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -608,11 +717,28 @@ if uploaded_file is not None:
                         st.rerun()
 
         if generate_clicked:
+            if not is_authenticated and not is_vip:
+                st.warning("Sign in with Google to save your daily usage before generating.")
+                st.session_state["show_login_card"] = True
+                st.rerun()
+
+            if not is_vip:
+                try:
+                    usage_result = consume_daily_usage(google_user_id)
+                except Exception as e:
+                    st.error(f"Couldn't update your daily usage: {e}")
+                    st.stop()
+
+                if not usage_result["allowed"]:
+                    st.warning("You've used both free generations for today. Your limit resets at midnight UTC.")
+                    st.stop()
+
             with st.spinner("Reading PDF pages with Gemini AI..."):
                 with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-                    tmp.write(uploaded_file.read())
+                    tmp.write(uploaded_file.getvalue())
                     tmp_path = tmp.name
 
+                gemini_file = None
                 try:
                     client = genai.Client(api_key=API_KEY)
 
@@ -641,25 +767,54 @@ if uploaded_file is not None:
                         contents=[gemini_file, prompts[mode]]
                     )
 
-                    client.files.delete(name=gemini_file.name)
-
-                    if not is_vip:
-                        limiter["count"] += 1
-
-                    render_usage_badge()
+                    if not response.text:
+                        raise RuntimeError("Gemini returned an empty response. Please try again.")
 
                     st.session_state["last_result"] = response.text
-                    st.session_state["last_filename"] = uploaded_file.name.replace(".pdf", "")
+                    st.session_state["last_filename"] = uploaded_file.name.rsplit(".", 1)[0]
+                    st.session_state["last_mode"] = mode
+                    st.session_state["export_fmt"] = "PDF"
                     st.rerun()
 
                 except Exception as e:
                     st.error(f"Something went wrong: {e}")
 
                 finally:
+                    if gemini_file is not None:
+                        try:
+                            client.files.delete(name=gemini_file.name)
+                        except Exception:
+                            pass
                     if os.path.exists(tmp_path):
                         os.remove(tmp_path)
 
-        if "last_result" in st.session_state:
-            st.divider()
-            st.markdown(st.session_state["last_result"])
+if st.session_state.get("show_login_card") and not is_authenticated:
+    st.markdown("---")
+    with st.container(border=True, key="vantage-login-card"):
+        st.markdown('<div class="vantage-login-kicker">SIGN IN TO SAVE YOUR USAGE</div>', unsafe_allow_html=True)
+        st.markdown("### Continue with your Google account")
+        st.caption("Your free daily generations are connected to your account, so your usage stays saved between visits.")
+        st.button(
+            "Continue with Google",
+            type="primary",
+            use_container_width=True,
+            on_click=st.login
+        )
+        st.caption("No sign-in is needed to upload a PDF or explore the study modes. Sign-in is required when you generate.")
 
+elif not is_authenticated and not is_vip:
+    with st.container(border=True, key="vantage-login-card"):
+        st.markdown('<div class="vantage-login-kicker">FREE ACCOUNT · 2 GENERATIONS PER DAY</div>', unsafe_allow_html=True)
+        st.markdown("### Save your daily study generations")
+        st.caption("Sign in with Google to keep your free daily usage connected to your account.")
+        st.button(
+            "Continue with Google",
+            type="primary",
+            use_container_width=True,
+            on_click=st.login
+        )
+        st.caption("You can upload a PDF and choose a study mode first. Sign-in is only required when you generate.")
+
+if is_authenticated and "last_result" in st.session_state:
+    st.divider()
+    st.markdown(st.session_state["last_result"])
