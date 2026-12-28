@@ -1,5 +1,6 @@
-streamlit
-google-genai
+streamlit[auth]>=1.66.0
 python-dotenv
+google-genai
 fpdf2
 python-docx
+supabase
