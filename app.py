@@ -3,6 +3,7 @@ import io
 import time
 import tempfile
 import base64
+import html
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -445,10 +446,13 @@ def stripe_period_end(subscription):
     ).isoformat()
 
 
-def get_pro_entitlement(user_id):
+def read_entitlement_record(user_id):
     response = (
         supabase.table("google_app_entitlements")
-        .select("*")
+        .select(
+            "user_id, app_id, stripe_customer_id, stripe_subscription_id, "
+            "stripe_price_id, subscription_status, current_period_end"
+        )
         .eq("user_id", user_id)
         .eq("app_id", APP_ID)
         .limit(1)
@@ -456,57 +460,85 @@ def get_pro_entitlement(user_id):
     )
 
     rows = response.data or []
-    if not rows:
+    return rows[0] if rows else None
+
+
+def get_pro_entitlement(user_id):
+    entitlement = read_entitlement_record(user_id)
+
+    if not entitlement:
         return None
 
-    entitlement = rows[0]
     status = (entitlement.get("subscription_status") or "").lower()
-
     if status not in ("active", "trialing"):
         return None
 
     period_end = entitlement.get("current_period_end")
     if period_end:
         try:
-            end_date = datetime.fromisoformat(
-                period_end.replace("Z", "+00:00")
-            )
+            if isinstance(period_end, datetime):
+                end_date = period_end
+            else:
+                end_date = datetime.fromisoformat(
+                    str(period_end).replace("Z", "+00:00")
+                )
+
+            if end_date.tzinfo is None:
+                end_date = end_date.replace(tzinfo=timezone.utc)
+
             if end_date <= datetime.now(timezone.utc):
                 return None
-        except (ValueError, TypeError, AttributeError):
+
+        except (ValueError, TypeError, AttributeError, OverflowError):
             return None
 
     return entitlement
 
 
 def sync_checkout_session(session_id, signed_in_user_id):
+    """Verify a completed Stripe Checkout Session and save its AP entitlement."""
     if not STRIPE_SECRET_KEY:
         raise RuntimeError("Stripe is not configured in Streamlit Secrets.")
 
     stripe.api_key = STRIPE_SECRET_KEY
+
     session_object = stripe.checkout.Session.retrieve(
         session_id,
         expand=["subscription", "line_items"]
     )
     session = stripe_object_to_dict(session_object)
-
     session_metadata = session.get("metadata") or {}
+
     if session.get("mode") != "subscription":
         raise ValueError("This Checkout Session is not a subscription.")
+
     if session.get("status") != "complete":
-        raise ValueError("Stripe has not marked this Checkout Session complete.")
+        raise ValueError(
+            f"Stripe Checkout Session status is {session.get('status')!r}, not complete."
+        )
+
     if session.get("client_reference_id") != signed_in_user_id:
-        raise PermissionError("This purchase belongs to a different Google account.")
+        raise PermissionError(
+            "This purchase belongs to a different Google account. "
+            "Sign in with the same Google account used before checkout."
+        )
+
     if session_metadata.get("user_id") != signed_in_user_id:
-        raise PermissionError("This Checkout Session is not linked to your Google account.")
+        raise PermissionError(
+            "The Checkout Session metadata does not match the signed-in Google account."
+        )
+
     if session_metadata.get("app_id") != APP_ID:
-        raise ValueError("This Checkout Session belongs to a different Vantage app.")
-    if session_metadata.get("price_id") != STRIPE_PRICE_ID:
-        raise ValueError("The Checkout Session price does not match AP Study Engine Pro.")
+        raise ValueError(
+            f"The Checkout Session app_id is {session_metadata.get('app_id')!r}; "
+            f"AP Study Engine requires {APP_ID!r}."
+        )
 
     subscription_value = session.get("subscription")
     if not subscription_value:
-        raise ValueError("Stripe did not attach a subscription to this Checkout Session.")
+        raise ValueError(
+            "Stripe marked Checkout complete but did not attach a subscription."
+        )
 
     if isinstance(subscription_value, dict):
         subscription_id = subscription_value.get("id")
@@ -524,34 +556,43 @@ def sync_checkout_session(session_id, signed_in_user_id):
     subscription_metadata = subscription.get("metadata") or {}
 
     if subscription_metadata.get("user_id") != signed_in_user_id:
-        raise PermissionError("The Stripe subscription is not linked to this Google account.")
-    if subscription_metadata.get("app_id") != APP_ID:
-        raise ValueError("The Stripe subscription belongs to a different Vantage app.")
-    if subscription_metadata.get("price_id") != STRIPE_PRICE_ID:
-        raise ValueError("The Stripe subscription metadata has the wrong Pro price.")
+        raise PermissionError(
+            "The Stripe subscription metadata does not match the signed-in Google account."
+        )
 
-    price_ids = []
+    if subscription_metadata.get("app_id") != APP_ID:
+        raise ValueError(
+            f"The Stripe subscription app_id is {subscription_metadata.get('app_id')!r}; "
+            f"AP Study Engine requires {APP_ID!r}."
+        )
+
     subscription_items = stripe_object_to_dict(
         subscription.get("items") or {}
     ).get("data") or []
 
+    actual_price_ids = []
     for item_value in subscription_items:
         item = stripe_object_to_dict(item_value)
-        price = item.get("price") or {}
-        if isinstance(price, str):
-            price_id = price
-        else:
-            price_id = stripe_object_to_dict(price).get("id")
-        if price_id:
-            price_ids.append(price_id)
+        price_value = item.get("price") or {}
 
-    if STRIPE_PRICE_ID not in price_ids:
-        raise ValueError("The subscription price does not match AP Study Engine Pro.")
+        if isinstance(price_value, str):
+            price_id = price_value
+        else:
+            price_id = stripe_object_to_dict(price_value).get("id")
+
+        if price_id:
+            actual_price_ids.append(price_id)
+
+    if STRIPE_PRICE_ID not in actual_price_ids:
+        raise ValueError(
+            "The Stripe subscription does not contain the AP Study Engine Pro price. "
+            f"Expected {STRIPE_PRICE_ID}; received {actual_price_ids or 'no subscription items'}."
+        )
 
     subscription_status = (subscription.get("status") or "").lower()
     if subscription_status not in ("active", "trialing"):
         raise ValueError(
-            f"Stripe subscription status is {subscription_status!r}, not active."
+            f"Stripe subscription status is {subscription_status!r}, not active or trialing."
         )
 
     customer_value = subscription.get("customer")
@@ -571,16 +612,37 @@ def sync_checkout_session(session_id, signed_in_user_id):
         "updated_at": datetime.now(timezone.utc).isoformat()
     }
 
-    result = supabase.table("google_app_entitlements").upsert(
+    supabase.table("google_app_entitlements").upsert(
         entitlement,
         on_conflict="user_id,app_id"
     ).execute()
 
-    if not result.data and not get_pro_entitlement(signed_in_user_id):
-        raise RuntimeError("Supabase did not confirm the saved AP Study Engine Pro entitlement.")
+    # Do not treat the upsert request itself as proof that Pro is active.
+    saved_entitlement = get_pro_entitlement(signed_in_user_id)
+    if not saved_entitlement:
+        raw_record = read_entitlement_record(signed_in_user_id)
 
-    return True
+        if not raw_record:
+            raise RuntimeError(
+                "Stripe verified the subscription, but Supabase has no "
+                "google_app_entitlements row for this Google account with app_id='ap'. "
+                "Check that this app uses the correct Supabase project and service-role secret."
+            )
 
+        raise RuntimeError(
+            "Stripe verified the subscription, but the saved Supabase entitlement "
+            f"is not active. Supabase returned status={raw_record.get('subscription_status')!r}, "
+            f"current_period_end={raw_record.get('current_period_end')!r}, "
+            f"app_id={raw_record.get('app_id')!r}."
+        )
+
+    if saved_entitlement.get("stripe_subscription_id") != subscription_id:
+        raise RuntimeError(
+            "Supabase returned an active AP entitlement, but its subscription ID "
+            "does not match the Checkout Session just verified."
+        )
+
+    return saved_entitlement
 
 def create_checkout_session(user_id, email):
     if not STRIPE_SECRET_KEY:
@@ -600,14 +662,12 @@ def create_checkout_session(user_id, email):
         "client_reference_id": user_id,
         "metadata": {
             "user_id": user_id,
-            "app_id": APP_ID,
-            "price_id": STRIPE_PRICE_ID
+            "app_id": APP_ID
         },
         "subscription_data": {
             "metadata": {
                 "user_id": user_id,
-                "app_id": APP_ID,
-                "price_id": STRIPE_PRICE_ID
+                "app_id": APP_ID
             }
         },
         "success_url": (
@@ -749,6 +809,15 @@ payment_status = (
     or st.query_params.get("payment_status")
 )
 checkout_session_id = st.query_params.get("session_id")
+if checkout_session_id:
+    st.session_state["ap_checkout_return_session_id"] = checkout_session_id
+elif payment_status == "success":
+    # Recover the Session ID saved by the previous AP version before it
+    # removed the query parameter after its first sync attempt.
+    checkout_session_id = (
+        st.session_state.get("ap_checkout_return_session_id")
+        or st.session_state.get("ap_checkout_synced_session")
+    )
 payment_sync_error = None
 
 if payment_status == "success":
@@ -757,53 +826,69 @@ if payment_status == "success":
     st.session_state.pop("ap_checkout_created_at", None)
 
     if is_authenticated and checkout_session_id:
-        already_synced = (
-            st.session_state.get("ap_checkout_synced_session")
-            == checkout_session_id
-        )
+        try:
+            # Receipt's flow re-verifies the returned Session instead of
+            # relying on a one-time session_state flag.
+            sync_checkout_session(checkout_session_id, google_user_id)
+        except Exception as error:
+            payment_sync_error = f"{type(error).__name__}: {str(error)[:500]}"
 
-        if not already_synced:
-            try:
-                sync_checkout_session(checkout_session_id, google_user_id)
-                st.session_state["ap_checkout_synced_session"] = checkout_session_id
-                st.query_params.pop("session_id", None)
-            except Exception as error:
-                payment_sync_error = (
-                    f"{type(error).__name__}: {str(error)[:240]}"
-                )
-
+    if is_authenticated:
         try:
             pro_entitlement = get_pro_entitlement(google_user_id)
             is_pro = bool(pro_entitlement)
         except Exception as error:
-            payment_sync_error = payment_sync_error or str(error)
+            payment_sync_error = payment_sync_error or (
+                f"{type(error).__name__}: {str(error)[:500]}"
+            )
+            is_pro = False
 
     if is_pro:
-        st.success("Your AP Study Engine Pro subscription is active.")
+        # A confirmed row is the only point at which the return parameters
+        # are removed. No persistent green success banner is shown.
+        st.query_params.pop("session_id", None)
+        st.query_params.pop("payment", None)
+        st.query_params.pop("payment_status", None)
+        st.session_state.pop("ap_checkout_return_session_id", None)
+        st.session_state.pop("ap_checkout_synced_session", None)
+
     elif not is_authenticated:
         st.info(
-            "Checkout returned successfully. Sign in with the same Google "
-            "account used during checkout so we can verify your subscription."
+            "Your checkout is complete. Sign in with the same Google "
+            "account used before checkout to verify and activate Pro."
         )
+
     elif payment_sync_error:
         st.error(
-            "Stripe checkout returned, but Pro could not be verified: "
+            "Stripe checkout returned, but AP Pro could not be confirmed: "
             + payment_sync_error
         )
         st.caption(
-            "Do not purchase again. Check the subscription and Stripe webhook "
-            "delivery before trying checkout again."
+            "Do not purchase again. This message includes the reason the "
+            "AP app could not verify or save the existing subscription."
         )
+
+    elif not checkout_session_id:
+        st.warning(
+            "Stripe returned successfully, but the Checkout Session ID is "
+            "missing and no active AP entitlement was found. The existing "
+            "subscription may still be recoverable through the Stripe webhook. "
+            "Do not purchase again."
+        )
+
     else:
         st.warning(
-            "Stripe returned successfully, but the AP Pro entitlement has "
-            "not been confirmed yet. Check the webhook delivery before retrying."
+            "Stripe returned the Checkout Session, but Supabase does not "
+            "currently show an active AP Pro entitlement. Refresh this page "
+            "once to retry verification; do not purchase again."
         )
 
 elif payment_status == "cancelled":
     st.session_state.pop("ap_checkout_url", None)
     st.session_state.pop("ap_checkout_user", None)
     st.session_state.pop("ap_checkout_created_at", None)
+    st.session_state.pop("ap_checkout_return_session_id", None)
+    st.session_state.pop("ap_checkout_synced_session", None)
     st.info("Checkout was cancelled. No subscription was started.")
 
 
@@ -876,8 +961,6 @@ if st.query_params.get("page") == "upgrade":
     )
 
     if is_pro:
-        st.success("Your AP Study Engine Pro subscription is active.")
-
         if pro_entitlement and pro_entitlement.get("stripe_customer_id"):
             try:
                 portal_url = create_customer_portal_url(
@@ -904,8 +987,8 @@ if st.query_params.get("page") == "upgrade":
 
     elif payment_status == "success":
         st.info(
-            "We're verifying your Stripe subscription. Pro will activate "
-            "after Stripe confirms the matching Google account and product."
+            "Your existing checkout is being verified. Do not start another purchase. "
+            "Refresh this page to retry verification."
         )
 
     elif not STRIPE_SECRET_KEY:
@@ -951,32 +1034,9 @@ with st.sidebar:
 
     st.divider()
 
-    if st.button("✦ Explore Pro", use_container_width=True):
+    if not is_pro and st.button("✦ Explore Pro", use_container_width=True):
         st.query_params["page"] = "upgrade"
         st.rerun()
-
-    if is_pro and pro_entitlement:
-        st.divider()
-
-        if st.button("Manage Subscription", use_container_width=True):
-            try:
-                st.session_state["ap_portal_url"] = create_customer_portal_url(
-                    pro_entitlement["stripe_customer_id"]
-                )
-                st.session_state["ap_portal_user"] = google_user_id
-            except Exception as error:
-                st.error(f"Couldn't prepare subscription management: {error}")
-
-        saved_portal_url = st.session_state.get("ap_portal_url")
-        if (
-            saved_portal_url
-            and st.session_state.get("ap_portal_user") == google_user_id
-        ):
-            st.link_button(
-                "Open Billing Portal",
-                saved_portal_url,
-                use_container_width=True
-            )
 
     with st.expander("Admin Access"):
         vip_code = st.text_input(
@@ -990,7 +1050,7 @@ is_vip = bool(
     and st.session_state.get("vip_passcode", "") == VIP_PASSCODE
 )
 
-if st.button(
+if not is_pro and st.button(
     "✦  Explore AP Study Engine Pro",
     key="upgrade_entry",
     use_container_width=True
@@ -1153,32 +1213,186 @@ if is_authenticated:
         remaining = max(0, daily_limit - used)
 
         if is_pro:
-            st.markdown(
-                f"""
-                <div style="
-                    background:linear-gradient(120deg,#211b30,#1b1a19);
-                    border:1px solid #9565f5;
-                    border-radius:12px;
-                    padding:15px 18px;
-                    margin:10px 0 18px;
-                ">
-                    <div style="color:#b99aff;font-weight:800;letter-spacing:.5px;">
-                        ✦ AP STUDY ENGINE PRO ACTIVE
-                    </div>
-                    <div style="font-size:15px;margin-top:7px;color:#f4f1f8;">
-                        {used} / {daily_limit} generations used today
-                    </div>
-                    <div style="font-size:13px;color:#a39da8;margin-top:3px;">
-                        {remaining} daily generations remaining
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True
+            portal_url = None
+            if pro_entitlement and pro_entitlement.get("stripe_customer_id"):
+                try:
+                    cache_customer = pro_entitlement["stripe_customer_id"]
+                    cache_url = st.session_state.get("ap_portal_url")
+                    cache_owner = st.session_state.get("ap_portal_customer")
+                    cache_time = st.session_state.get("ap_portal_created_at", 0)
+
+                    if (
+                        not cache_url
+                        or cache_owner != cache_customer
+                        or time.time() - cache_time >= 20 * 60
+                    ):
+                        cache_url = create_customer_portal_url(cache_customer)
+                        st.session_state["ap_portal_url"] = cache_url
+                        st.session_state["ap_portal_customer"] = cache_customer
+                        st.session_state["ap_portal_created_at"] = time.time()
+
+                    portal_url = cache_url
+                except Exception as error:
+                    st.caption(
+                        "Subscription management is temporarily unavailable: "
+                        f"{type(error).__name__}: {str(error)[:140]}"
+                    )
+
+            portal_link = (
+                f'<a class="manage-subscription" href="{html.escape(portal_url, quote=True)}" '
+                'target="_blank" rel="noopener noreferrer">Manage Subscription</a>'
+                if portal_url
+                else '<span class="manage-subscription disabled">Manage Subscription unavailable</span>'
             )
 
-        elif remaining > 0:
-            st.info(
-                f"⚡ **Free daily usage:** **{remaining} / {daily_limit}** generations remaining."
+            st.components.v1.html(
+                f"""
+                <style>
+                    * {{ box-sizing: border-box; }}
+                    html, body {{
+                        margin: 0;
+                        padding: 0;
+                        background: transparent;
+                        font-family: sans-serif;
+                    }}
+                    .ap-pro-status-card {{
+                        width: 100%;
+                        display: flex;
+                        justify-content: space-between;
+                        align-items: center;
+                        gap: 20px;
+                        background: linear-gradient(
+                            115deg,
+                            rgba(117, 69, 214, 0.17),
+                            rgba(27, 26, 25, 0.98) 75%
+                        );
+                        border: 1px solid rgba(149, 101, 245, 0.48);
+                        border-radius: 12px;
+                        padding: 16px 18px;
+                        color: #f4f1f8;
+                    }}
+                    .ap-pro-status-left {{
+                        display: flex;
+                        flex-direction: column;
+                        align-items: flex-start;
+                        justify-content: center;
+                        min-width: 0;
+                        flex: 1;
+                    }}
+                    .ap-pro-status-title {{
+                        color: #c5aaff;
+                        font-size: 0.78rem;
+                        font-weight: 800;
+                        letter-spacing: 0.8px;
+                        line-height: 1.3;
+                    }}
+                    .ap-pro-usage {{
+                        color: #f4f1f8;
+                        font-size: 1.08rem;
+                        font-weight: 750;
+                        line-height: 1.35;
+                        margin-top: 5px;
+                    }}
+                    .ap-pro-subtitle {{
+                        color: #b8afc4;
+                        font-size: 0.78rem;
+                        line-height: 1.4;
+                        margin-top: 4px;
+                    }}
+                    .ap-pro-status-right {{
+                        display: flex;
+                        flex-direction: column;
+                        align-items: flex-end;
+                        justify-content: center;
+                        gap: 8px;
+                        flex-shrink: 0;
+                    }}
+                    .manage-subscription {{
+                        display: inline-flex;
+                        align-items: center;
+                        justify-content: center;
+                        white-space: nowrap;
+                        text-decoration: none;
+                        background: #211f20;
+                        border: 1px solid #49434d;
+                        border-radius: 999px;
+                        color: #c8bdd5;
+                        padding: 7px 12px;
+                        font-size: 0.75rem;
+                        font-weight: 650;
+                        line-height: 1.2;
+                        transition: 0.2s ease;
+                    }}
+                    .manage-subscription:hover {{
+                        background: #29252d;
+                        border-color: #655875;
+                        color: #e0d6ed;
+                    }}
+                    .manage-subscription.disabled {{ opacity: 0.55; }}
+                    .ap-pro-reset-note {{
+                        color: #a39da8;
+                        font-size: 0.69rem;
+                        line-height: 1.3;
+                        white-space: nowrap;
+                        text-align: right;
+                    }}
+                    #ap-vantage-countdown {{
+                        color: #d7c4ff;
+                        font-weight: 700;
+                        font-variant-numeric: tabular-nums;
+                        letter-spacing: 0.2px;
+                    }}
+                    @media (max-width: 560px) {{
+                        .ap-pro-status-card {{ gap: 10px; padding: 14px 12px; }}
+                        .ap-pro-status-title {{ font-size: 0.69rem; }}
+                        .ap-pro-usage {{ font-size: 0.92rem; }}
+                        .ap-pro-subtitle {{ font-size: 0.68rem; }}
+                        .ap-pro-status-right {{ gap: 7px; }}
+                        .manage-subscription {{ padding: 6px 9px; font-size: 0.67rem; }}
+                        .ap-pro-reset-note {{ font-size: 0.59rem; }}
+                    }}
+                </style>
+
+                <div class="ap-pro-status-card">
+                    <div class="ap-pro-status-left">
+                        <div class="ap-pro-status-title">✦ AP STUDY ENGINE PRO ACTIVE</div>
+                        <div class="ap-pro-usage">{used} / {daily_limit} generations used today</div>
+                        <div class="ap-pro-subtitle">{remaining} daily generations remaining</div>
+                    </div>
+
+                    <div class="ap-pro-status-right">
+                        {portal_link}
+                        <div class="ap-pro-reset-note">
+                            Resets in <span id="ap-vantage-countdown">--:--:--</span> · Midnight UTC
+                        </div>
+                    </div>
+                </div>
+
+                <script>
+                    function updateApProCountdown() {{
+                        const now = new Date();
+                        const reset = new Date(Date.UTC(
+                            now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1,
+                            0, 0, 0
+                        ));
+                        let seconds = Math.max(0, Math.floor((reset - now) / 1000));
+                        const hours = Math.floor(seconds / 3600);
+                        seconds %= 3600;
+                        const minutes = Math.floor(seconds / 60);
+                        seconds %= 60;
+                        const timer = document.getElementById("ap-vantage-countdown");
+                        if (timer) {{
+                            timer.textContent = String(hours).padStart(2, "0") + ":" +
+                                String(minutes).padStart(2, "0") + ":" +
+                                String(seconds).padStart(2, "0");
+                        }}
+                    }}
+                    updateApProCountdown();
+                    setInterval(updateApProCountdown, 1000);
+                </script>
+                """,
+                height=112,
+                scrolling=False
             )
 
         else:
