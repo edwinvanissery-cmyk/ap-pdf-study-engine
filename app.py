@@ -849,7 +849,7 @@ if st.query_params.get("page") == "upgrade":
         st.markdown("""
         <div class="upgrade-card pro">
             <div style="color:#b99aff;font-weight:750;font-size:12px;">
-                VANTAGE PRO
+                RECIEPT/INVOICE TO EXCEL PRO
             </div>
             <h3>Pro</h3>
             <div class="upgrade-price">
