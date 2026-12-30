@@ -121,6 +121,26 @@ st.markdown("""
         color: white;
     }
 
+    [data-testid="stLinkButton"] a,
+    [data-testid="stLinkButton"] a *,
+    [data-testid="stLinkButton"] a p,
+    [data-testid="stLinkButton"] a span {
+        color: #ffffff !important;
+        opacity: 1 !important;
+        filter: none !important;
+        font-weight: 700 !important;
+    }
+
+    [data-testid="stLinkButton"] a {
+        background: #7545d6 !important;
+        border-color: #7545d6 !important;
+    }
+
+    [data-testid="stLinkButton"] a:hover {
+        background: #9565f5 !important;
+        border-color: #9565f5 !important;
+    }
+
     .stButton > button:focus, .stDownloadButton > button:focus {
         box-shadow: 0 0 0 2px rgba(149, 101, 245, 0.35);
         border-color: var(--vantage-purple);
@@ -381,29 +401,37 @@ def consume_daily_usage(user_id):
     }
 
 
-def stripe_period_end(subscription):
-    if not isinstance(subscription, dict):
-        if hasattr(subscription, "to_dict"):
-            subscription = subscription.to_dict()
-        else:
-            subscription = vars(subscription)
+def stripe_object_to_dict(value):
+    if isinstance(value, dict):
+        return value
 
+    if hasattr(value, "to_dict"):
+        converted = value.to_dict()
+        if isinstance(converted, dict):
+            return converted
+
+    if hasattr(value, "to_dict_recursive"):
+        converted = value.to_dict_recursive()
+        if isinstance(converted, dict):
+            return converted
+
+    if hasattr(value, "__dict__"):
+        return dict(vars(value))
+
+    return {}
+
+
+def stripe_period_end(subscription):
+    subscription = stripe_object_to_dict(subscription)
     timestamps = []
 
     legacy_end = subscription.get("current_period_end")
     if legacy_end:
         timestamps.append(int(legacy_end))
 
-    items = subscription.get("items") or {}
-    item_data = items.get("data") or []
-
-    for item in item_data:
-        if not isinstance(item, dict):
-            if hasattr(item, "to_dict"):
-                item = item.to_dict()
-            else:
-                item = vars(item)
-
+    items = stripe_object_to_dict(subscription.get("items") or {})
+    for item_value in items.get("data") or []:
+        item = stripe_object_to_dict(item_value)
         item_end = item.get("current_period_end")
         if item_end:
             timestamps.append(int(item_end))
@@ -428,157 +456,226 @@ def get_pro_entitlement(user_id):
     )
 
     rows = response.data or []
-
     if not rows:
         return None
 
     entitlement = rows[0]
-    status = entitlement.get("subscription_status", "").lower()
+    status = (entitlement.get("subscription_status") or "").lower()
 
     if status not in ("active", "trialing"):
         return None
 
     period_end = entitlement.get("current_period_end")
-
     if period_end:
         try:
-            end = datetime.fromisoformat(
+            end_date = datetime.fromisoformat(
                 period_end.replace("Z", "+00:00")
             )
-
-            if end <= datetime.now(timezone.utc):
+            if end_date <= datetime.now(timezone.utc):
                 return None
-
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, AttributeError):
             return None
 
     return entitlement
 
 
-def sync_checkout_session(session_id, user_id):
+def sync_checkout_session(session_id, signed_in_user_id):
     if not STRIPE_SECRET_KEY:
-        raise RuntimeError("Stripe is not configured.")
+        raise RuntimeError("Stripe is not configured in Streamlit Secrets.")
 
-    session = stripe.checkout.Session.retrieve(
+    stripe.api_key = STRIPE_SECRET_KEY
+    session_object = stripe.checkout.Session.retrieve(
         session_id,
         expand=["subscription", "line_items"]
-    ).to_dict()
+    )
+    session = stripe_object_to_dict(session_object)
 
-    metadata = session.get("metadata") or {}
-
+    session_metadata = session.get("metadata") or {}
+    if session.get("mode") != "subscription":
+        raise ValueError("This Checkout Session is not a subscription.")
     if session.get("status") != "complete":
-        raise RuntimeError("Checkout has not been completed.")
+        raise ValueError("Stripe has not marked this Checkout Session complete.")
+    if session.get("client_reference_id") != signed_in_user_id:
+        raise PermissionError("This purchase belongs to a different Google account.")
+    if session_metadata.get("user_id") != signed_in_user_id:
+        raise PermissionError("This Checkout Session is not linked to your Google account.")
+    if session_metadata.get("app_id") != APP_ID:
+        raise ValueError("This Checkout Session belongs to a different Vantage app.")
+    if session_metadata.get("price_id") != STRIPE_PRICE_ID:
+        raise ValueError("The Checkout Session price does not match AP Study Engine Pro.")
 
-    if metadata.get("user_id") != user_id:
-        raise RuntimeError("This checkout session belongs to a different account.")
+    subscription_value = session.get("subscription")
+    if not subscription_value:
+        raise ValueError("Stripe did not attach a subscription to this Checkout Session.")
 
-    if metadata.get("app_id") != APP_ID:
-        raise RuntimeError("This checkout session belongs to a different app.")
+    if isinstance(subscription_value, dict):
+        subscription_id = subscription_value.get("id")
+    else:
+        subscription_id = str(subscription_value)
 
-    if metadata.get("price_id") != STRIPE_PRICE_ID:
-        raise RuntimeError("The checkout price does not match this app.")
+    if not subscription_id:
+        raise ValueError("Stripe did not return a subscription ID.")
 
-    subscription = session.get("subscription")
-
-    if isinstance(subscription, str):
-        subscription = stripe.Subscription.retrieve(
-            subscription,
-            expand=["items.data.price"]
-        ).to_dict()
-
-    elif subscription:
-        subscription = stripe.Subscription.retrieve(
-            subscription.get("id"),
-            expand=["items.data.price"]
-        ).to_dict()
-
-    if not subscription:
-        raise RuntimeError("Stripe did not return a subscription.")
-
-    subscription_status = subscription.get("status", "").lower()
-
-    if subscription_status not in ("active", "trialing"):
-        raise RuntimeError(
-            f"Subscription is not active. Current status: {subscription_status}"
-        )
-
+    subscription_object = stripe.Subscription.retrieve(
+        subscription_id,
+        expand=["items.data.price"]
+    )
+    subscription = stripe_object_to_dict(subscription_object)
     subscription_metadata = subscription.get("metadata") or {}
 
-    if subscription_metadata.get("user_id") not in (None, user_id):
-        raise RuntimeError("The subscription is linked to a different account.")
+    if subscription_metadata.get("user_id") != signed_in_user_id:
+        raise PermissionError("The Stripe subscription is not linked to this Google account.")
+    if subscription_metadata.get("app_id") != APP_ID:
+        raise ValueError("The Stripe subscription belongs to a different Vantage app.")
+    if subscription_metadata.get("price_id") != STRIPE_PRICE_ID:
+        raise ValueError("The Stripe subscription metadata has the wrong Pro price.")
 
-    if subscription_metadata.get("app_id") not in (None, APP_ID):
-        raise RuntimeError("The subscription is linked to a different app.")
+    price_ids = []
+    subscription_items = stripe_object_to_dict(
+        subscription.get("items") or {}
+    ).get("data") or []
 
-    customer_id = session.get("customer")
-    if isinstance(customer_id, dict):
-        customer_id = customer_id.get("id")
+    for item_value in subscription_items:
+        item = stripe_object_to_dict(item_value)
+        price = item.get("price") or {}
+        if isinstance(price, str):
+            price_id = price
+        else:
+            price_id = stripe_object_to_dict(price).get("id")
+        if price_id:
+            price_ids.append(price_id)
 
-    subscription_id = subscription.get("id")
+    if STRIPE_PRICE_ID not in price_ids:
+        raise ValueError("The subscription price does not match AP Study Engine Pro.")
 
-    period_end = stripe_period_end(subscription)
+    subscription_status = (subscription.get("status") or "").lower()
+    if subscription_status not in ("active", "trialing"):
+        raise ValueError(
+            f"Stripe subscription status is {subscription_status!r}, not active."
+        )
 
-    supabase.table("google_app_entitlements").upsert(
-        {
-            "user_id": user_id,
-            "app_id": APP_ID,
-            "stripe_customer_id": customer_id,
-            "stripe_subscription_id": subscription_id,
-            "stripe_price_id": STRIPE_PRICE_ID,
-            "subscription_status": subscription_status,
-            "current_period_end": period_end,
-            "updated_at": datetime.now(timezone.utc).isoformat()
-        },
+    customer_value = subscription.get("customer")
+    if isinstance(customer_value, dict):
+        customer_id = customer_value.get("id")
+    else:
+        customer_id = customer_value
+
+    entitlement = {
+        "user_id": signed_in_user_id,
+        "app_id": APP_ID,
+        "stripe_customer_id": customer_id,
+        "stripe_subscription_id": subscription_id,
+        "stripe_price_id": STRIPE_PRICE_ID,
+        "subscription_status": subscription_status,
+        "current_period_end": stripe_period_end(subscription),
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    }
+
+    result = supabase.table("google_app_entitlements").upsert(
+        entitlement,
         on_conflict="user_id,app_id"
     ).execute()
+
+    if not result.data and not get_pro_entitlement(signed_in_user_id):
+        raise RuntimeError("Supabase did not confirm the saved AP Study Engine Pro entitlement.")
+
+    return True
 
 
 def create_checkout_session(user_id, email):
     if not STRIPE_SECRET_KEY:
-        raise RuntimeError("Stripe is not configured.")
+        raise RuntimeError("Stripe is not configured in Streamlit Secrets.")
 
-    session = stripe.checkout.Session.create(
-        mode="subscription",
-        line_items=[
+    stripe.api_key = STRIPE_SECRET_KEY
+
+    checkout_parameters = {
+        "mode": "subscription",
+        "allow_promotion_codes": True,
+        "line_items": [
             {
                 "price": STRIPE_PRICE_ID,
                 "quantity": 1
             }
         ],
-        customer_email=email if email else None,
-        client_reference_id=user_id,
-        metadata={
+        "client_reference_id": user_id,
+        "metadata": {
             "user_id": user_id,
             "app_id": APP_ID,
             "price_id": STRIPE_PRICE_ID
         },
-        subscription_data={
+        "subscription_data": {
             "metadata": {
                 "user_id": user_id,
                 "app_id": APP_ID,
                 "price_id": STRIPE_PRICE_ID
             }
         },
-        success_url=(
+        "success_url": (
             APP_URL
-            + "?payment_status=success&session_id={CHECKOUT_SESSION_ID}"
+            + "?payment=success&session_id={CHECKOUT_SESSION_ID}"
         ),
-        cancel_url=APP_URL + "?payment_status=cancelled"
+        "cancel_url": APP_URL + "?page=upgrade&payment=cancelled"
+    }
+
+    if email:
+        checkout_parameters["customer_email"] = email
+
+    session = stripe.checkout.Session.create(**checkout_parameters)
+
+    checkout_url = getattr(session, "url", None)
+    if not checkout_url:
+        session_data = stripe_object_to_dict(session)
+        checkout_url = session_data.get("url")
+
+    if not checkout_url:
+        raise RuntimeError("Stripe did not return a Checkout URL.")
+
+    return checkout_url
+
+
+def get_checkout_url_for_user(user_id, email):
+    checkout_url = st.session_state.get("ap_checkout_url")
+    checkout_user = st.session_state.get("ap_checkout_user")
+    checkout_created_at = st.session_state.get("ap_checkout_created_at", 0)
+
+    expired = (
+        not checkout_created_at
+        or time.time() - checkout_created_at >= 23 * 60 * 60
     )
 
-    return session.url
+    if checkout_user != user_id or expired:
+        st.session_state.pop("ap_checkout_url", None)
+        st.session_state.pop("ap_checkout_user", None)
+        st.session_state.pop("ap_checkout_created_at", None)
+        checkout_url = None
+
+    if not checkout_url:
+        checkout_url = create_checkout_session(user_id, email)
+        st.session_state["ap_checkout_url"] = checkout_url
+        st.session_state["ap_checkout_user"] = user_id
+        st.session_state["ap_checkout_created_at"] = time.time()
+
+    return checkout_url
 
 
 def create_customer_portal_url(customer_id):
     if not STRIPE_SECRET_KEY:
-        raise RuntimeError("Stripe is not configured.")
+        raise RuntimeError("Stripe is not configured in Streamlit Secrets.")
 
-    session = stripe.billing_portal.Session.create(
+    stripe.api_key = STRIPE_SECRET_KEY
+    portal_session = stripe.billing_portal.Session.create(
         customer=customer_id,
         return_url=APP_URL
     )
 
-    return session.url
+    portal_url = getattr(portal_session, "url", None)
+    if not portal_url:
+        portal_url = stripe_object_to_dict(portal_session).get("url")
+
+    if not portal_url:
+        raise RuntimeError("Stripe did not return a subscription management URL.")
+
+    return portal_url
 
 
 def is_retryable_gemini_error(error):
@@ -647,26 +744,67 @@ if is_authenticated:
         st.error(f"Couldn't verify your subscription: {error}")
         st.stop()
 
-
-payment_status = st.query_params.get("payment_status")
+payment_status = (
+    st.query_params.get("payment")
+    or st.query_params.get("payment_status")
+)
 checkout_session_id = st.query_params.get("session_id")
+payment_sync_error = None
 
-if payment_status == "success" and checkout_session_id and is_authenticated:
-    try:
-        sync_checkout_session(checkout_session_id, google_user_id)
-        st.toast("AP Study Engine Pro is active.")
-        st.query_params.clear()
-        st.rerun()
+if payment_status == "success":
+    st.session_state.pop("ap_checkout_url", None)
+    st.session_state.pop("ap_checkout_user", None)
+    st.session_state.pop("ap_checkout_created_at", None)
 
-    except Exception as error:
+    if is_authenticated and checkout_session_id:
+        already_synced = (
+            st.session_state.get("ap_checkout_synced_session")
+            == checkout_session_id
+        )
+
+        if not already_synced:
+            try:
+                sync_checkout_session(checkout_session_id, google_user_id)
+                st.session_state["ap_checkout_synced_session"] = checkout_session_id
+                st.query_params.pop("session_id", None)
+            except Exception as error:
+                payment_sync_error = (
+                    f"{type(error).__name__}: {str(error)[:240]}"
+                )
+
+        try:
+            pro_entitlement = get_pro_entitlement(google_user_id)
+            is_pro = bool(pro_entitlement)
+        except Exception as error:
+            payment_sync_error = payment_sync_error or str(error)
+
+    if is_pro:
+        st.success("Your AP Study Engine Pro subscription is active.")
+    elif not is_authenticated:
+        st.info(
+            "Checkout returned successfully. Sign in with the same Google "
+            "account used during checkout so we can verify your subscription."
+        )
+    elif payment_sync_error:
         st.error(
-            "Payment was returned successfully, but Pro verification "
-            f"could not be completed: {error}"
+            "Stripe checkout returned, but Pro could not be verified: "
+            + payment_sync_error
+        )
+        st.caption(
+            "Do not purchase again. Check the subscription and Stripe webhook "
+            "delivery before trying checkout again."
+        )
+    else:
+        st.warning(
+            "Stripe returned successfully, but the AP Pro entitlement has "
+            "not been confirmed yet. Check the webhook delivery before retrying."
         )
 
 elif payment_status == "cancelled":
+    st.session_state.pop("ap_checkout_url", None)
+    st.session_state.pop("ap_checkout_user", None)
+    st.session_state.pop("ap_checkout_created_at", None)
     st.info("Checkout was cancelled. No subscription was started.")
-    st.query_params.clear()
 
 
 if st.query_params.get("page") == "upgrade":
@@ -741,17 +879,18 @@ if st.query_params.get("page") == "upgrade":
         st.success("Your AP Study Engine Pro subscription is active.")
 
         if pro_entitlement and pro_entitlement.get("stripe_customer_id"):
-            if st.button("Manage Subscription", use_container_width=True):
-                try:
-                    portal_url = create_customer_portal_url(
-                        pro_entitlement["stripe_customer_id"]
-                    )
-                    st.markdown(
-                        f'<meta http-equiv="refresh" content="0;url={portal_url}">',
-                        unsafe_allow_html=True
-                    )
-                except Exception as error:
-                    st.error(f"Couldn't open subscription management: {error}")
+            try:
+                portal_url = create_customer_portal_url(
+                    pro_entitlement["stripe_customer_id"]
+                )
+                st.link_button(
+                    "Manage Subscription",
+                    portal_url,
+                    type="primary",
+                    use_container_width=True
+                )
+            except Exception as error:
+                st.error(f"Couldn't prepare subscription management: {error}")
 
     elif not is_authenticated:
         st.info("Sign in with Google before upgrading.")
@@ -763,26 +902,38 @@ if st.query_params.get("page") == "upgrade":
             on_click=st.login
         )
 
-    elif STRIPE_SECRET_KEY:
-        if st.button(
-            "Upgrade to AP Study Engine Pro — $3.99/month",
-            type="primary",
-            use_container_width=True
-        ):
-            try:
-                checkout_url = create_checkout_session(
-                    google_user_id,
-                    user_email
-                )
-                st.markdown(
-                    f'<meta http-equiv="refresh" content="0;url={checkout_url}">',
-                    unsafe_allow_html=True
-                )
-            except Exception as error:
-                st.error(f"Couldn't start checkout: {error}")
+    elif payment_status == "success":
+        st.info(
+            "We're verifying your Stripe subscription. Pro will activate "
+            "after Stripe confirms the matching Google account and product."
+        )
+
+    elif not STRIPE_SECRET_KEY:
+        st.error("Stripe is not configured. Please try again later.")
+
+    else:
+        try:
+            checkout_url = get_checkout_url_for_user(
+                google_user_id,
+                user_email
+            )
+            st.link_button(
+                "Upgrade to AP Study Engine Pro — $3.99/month",
+                checkout_url,
+                type="primary",
+                use_container_width=True
+            )
+        except Exception as error:
+            st.error(
+                "Couldn't prepare Stripe Checkout. "
+                f"{type(error).__name__}: {str(error)[:220]}"
+            )
 
     if st.button("← Back to AP Study Engine", use_container_width=True):
         st.query_params.clear()
+        st.session_state.pop("ap_checkout_url", None)
+        st.session_state.pop("ap_checkout_user", None)
+        st.session_state.pop("ap_checkout_created_at", None)
         st.rerun()
 
     st.stop()
@@ -809,15 +960,23 @@ with st.sidebar:
 
         if st.button("Manage Subscription", use_container_width=True):
             try:
-                portal_url = create_customer_portal_url(
+                st.session_state["ap_portal_url"] = create_customer_portal_url(
                     pro_entitlement["stripe_customer_id"]
                 )
-                st.markdown(
-                    f'<meta http-equiv="refresh" content="0;url={portal_url}">',
-                    unsafe_allow_html=True
-                )
+                st.session_state["ap_portal_user"] = google_user_id
             except Exception as error:
-                st.error(f"Couldn't open subscription management: {error}")
+                st.error(f"Couldn't prepare subscription management: {error}")
+
+        saved_portal_url = st.session_state.get("ap_portal_url")
+        if (
+            saved_portal_url
+            and st.session_state.get("ap_portal_user") == google_user_id
+        ):
+            st.link_button(
+                "Open Billing Portal",
+                saved_portal_url,
+                use_container_width=True
+            )
 
     with st.expander("Admin Access"):
         vip_code = st.text_input(
