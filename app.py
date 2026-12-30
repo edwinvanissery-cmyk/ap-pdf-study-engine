@@ -280,18 +280,50 @@ st.markdown("""
 
     [data-testid="stAlert"] { border-radius: 10px; }
 
-    .st-key-ap-pro-status-card [data-testid="stVerticalBlockBorderWrapper"] {
-        background: linear-gradient(120deg, #211b30, #1b1a19);
-        border: 1px solid #9565f5;
-        border-radius: 12px;
-        padding: 14px 17px;
+    .st-key-ap-pro-status-card {
+        height: auto !important;
+        min-height: 0 !important;
+        overflow: visible !important;
     }
 
-    .st-key-ap-pro-status-card [data-testid="stLinkButton"] a {
-        border-radius: 999px !important;
-        padding: 0.42rem 0.9rem !important;
+    .st-key-ap-pro-status-card [data-testid="stVerticalBlockBorderWrapper"] {
+        height: auto !important;
         min-height: 0 !important;
-        white-space: nowrap;
+        overflow: visible !important;
+        background: linear-gradient(135deg, rgba(149, 101, 245, 0.14), rgba(33, 27, 48, 0.96) 58%, #1b1a19);
+        border: 1px solid rgba(149, 101, 245, 0.58);
+        border-radius: 16px;
+        padding: 20px 22px !important;
+    }
+
+    .st-key-ap-pro-status-card [data-testid="stLinkButton"] {
+        display: flex;
+        justify-content: flex-end;
+        width: 100%;
+    }
+
+    .st-key-ap-pro-status-card [data-testid="stLinkButton"] a,
+    .st-key-ap-pro-status-card [data-testid="stLinkButton"] a * {
+        background: #17151d !important;
+        color: #c9c3d0 !important;
+        border: 1px solid rgba(210, 202, 224, 0.18) !important;
+        border-radius: 999px !important;
+        box-shadow: none !important;
+        font-size: 0.82rem !important;
+        font-weight: 600 !important;
+        line-height: 1.2 !important;
+        padding: 0.38rem 0.82rem !important;
+        min-height: 0 !important;
+        height: auto !important;
+        white-space: nowrap !important;
+        text-decoration: none !important;
+    }
+
+    .st-key-ap-pro-status-card [data-testid="stLinkButton"] a:hover,
+    .st-key-ap-pro-status-card [data-testid="stLinkButton"] a:hover * {
+        background: #211d2a !important;
+        color: #f4f1f8 !important;
+        border-color: rgba(149, 101, 245, 0.45) !important;
     }
 
     [data-testid="stProgressBar"] > div > div {
@@ -1173,19 +1205,19 @@ if is_authenticated:
                             st.link_button(
                                 "Manage Subscription",
                                 portal_url,
-                                type="primary",
-                                use_container_width=True
+                                type="secondary",
+                                use_container_width=False
                             )
-                        except Exception as error:
+                        except Exception:
                             st.caption("Subscription management unavailable")
 
                     st.components.v1.html(
                         """
-                        <div style="text-align:right;font-family:sans-serif;line-height:1.25;">
-                            <div style="color:#a39da8;font-size:11px;margin-bottom:3px;">
-                                Resets in <span id="ap-vantage-countdown" style="color:#f4f1f8;font-weight:750;">--:--:--</span>
-                            </div>
-                            <div style="color:#a39da8;font-size:10px;">• Midnight UTC</div>
+                        <style>html, body { margin: 0; padding: 0; overflow: visible; }</style>
+                        <div style="display:flex;justify-content:flex-end;align-items:center;gap:4px;white-space:nowrap;overflow:visible;font-family:sans-serif;font-size:11px;line-height:18px;color:#a39da8;padding:2px 0;">
+                            <span>Resets in</span>
+                            <span id="ap-vantage-countdown" style="color:#f4f1f8;font-weight:750;">--:--:--</span>
+                            <span>• Midnight UTC</span>
                         </div>
                         <script>
                         function updateApCountdown() {
@@ -1210,14 +1242,9 @@ if is_authenticated:
                         setInterval(updateApCountdown, 1000);
                         </script>
                         """,
-                        height=31,
+                        height=30,
                         scrolling=False
                     )
-
-        elif remaining > 0:
-            st.info(
-                f"⚡ **Free daily usage:** **{remaining} / {daily_limit}** generations remaining."
-            )
 
         else:
             st.warning(
