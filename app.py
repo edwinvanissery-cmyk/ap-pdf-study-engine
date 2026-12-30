@@ -280,6 +280,20 @@ st.markdown("""
 
     [data-testid="stAlert"] { border-radius: 10px; }
 
+    .st-key-ap-pro-status-card [data-testid="stVerticalBlockBorderWrapper"] {
+        background: linear-gradient(120deg, #211b30, #1b1a19);
+        border: 1px solid #9565f5;
+        border-radius: 12px;
+        padding: 14px 17px;
+    }
+
+    .st-key-ap-pro-status-card [data-testid="stLinkButton"] a {
+        border-radius: 999px !important;
+        padding: 0.42rem 0.9rem !important;
+        min-height: 0 !important;
+        white-space: nowrap;
+    }
+
     [data-testid="stProgressBar"] > div > div {
         background-color: var(--vantage-purple);
     }
@@ -778,9 +792,7 @@ if payment_status == "success":
         except Exception as error:
             payment_sync_error = payment_sync_error or str(error)
 
-    if is_pro:
-        st.success("Your AP Study Engine Pro subscription is active.")
-    elif not is_authenticated:
+    if not is_pro and not is_authenticated:
         st.info(
             "Checkout returned successfully. Sign in with the same Google "
             "account used during checkout so we can verify your subscription."
@@ -849,7 +861,7 @@ if st.query_params.get("page") == "upgrade":
         st.markdown("""
         <div class="upgrade-card pro">
             <div style="color:#b99aff;font-weight:750;font-size:12px;">
-                vantage pro
+                VANTAGE PRO
             </div>
             <h3>Pro</h3>
             <div class="upgrade-price">
@@ -876,8 +888,6 @@ if st.query_params.get("page") == "upgrade":
     )
 
     if is_pro:
-        st.success("Your AP Study Engine Pro subscription is active.")
-
         if pro_entitlement and pro_entitlement.get("stripe_customer_id"):
             try:
                 portal_url = create_customer_portal_url(
@@ -951,32 +961,9 @@ with st.sidebar:
 
     st.divider()
 
-    if st.button("✦ Explore Pro", use_container_width=True):
+    if not is_pro and st.button("✦ Explore Pro", use_container_width=True):
         st.query_params["page"] = "upgrade"
         st.rerun()
-
-    if is_pro and pro_entitlement:
-        st.divider()
-
-        if st.button("Manage Subscription", use_container_width=True):
-            try:
-                st.session_state["ap_portal_url"] = create_customer_portal_url(
-                    pro_entitlement["stripe_customer_id"]
-                )
-                st.session_state["ap_portal_user"] = google_user_id
-            except Exception as error:
-                st.error(f"Couldn't prepare subscription management: {error}")
-
-        saved_portal_url = st.session_state.get("ap_portal_url")
-        if (
-            saved_portal_url
-            and st.session_state.get("ap_portal_user") == google_user_id
-        ):
-            st.link_button(
-                "Open Billing Portal",
-                saved_portal_url,
-                use_container_width=True
-            )
 
     with st.expander("Admin Access"):
         vip_code = st.text_input(
@@ -990,7 +977,7 @@ is_vip = bool(
     and st.session_state.get("vip_passcode", "") == VIP_PASSCODE
 )
 
-if st.button(
+if not is_pro and st.button(
     "✦  Explore AP Study Engine Pro",
     key="upgrade_entry",
     use_container_width=True
@@ -1153,28 +1140,79 @@ if is_authenticated:
         remaining = max(0, daily_limit - used)
 
         if is_pro:
-            st.markdown(
-                f"""
-                <div style="
-                    background:linear-gradient(120deg,#211b30,#1b1a19);
-                    border:1px solid #9565f5;
-                    border-radius:12px;
-                    padding:15px 18px;
-                    margin:10px 0 18px;
-                ">
-                    <div style="color:#b99aff;font-weight:800;letter-spacing:.5px;">
-                        ✦ AP STUDY ENGINE PRO ACTIVE
-                    </div>
-                    <div style="font-size:15px;margin-top:7px;color:#f4f1f8;">
-                        {used} / {daily_limit} generations used today
-                    </div>
-                    <div style="font-size:13px;color:#a39da8;margin-top:3px;">
-                        {remaining} daily generations remaining
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True
-            )
+            with st.container(border=True, key="ap-pro-status-card"):
+                left_col, right_col = st.columns(
+                    [1.55, 1],
+                    vertical_alignment="center",
+                    gap="medium"
+                )
+
+                with left_col:
+                    st.markdown(
+                        "<div style='color:#b99aff;font-weight:800;letter-spacing:.5px;'>"
+                        "✦ AP STUDY ENGINE PRO ACTIVE</div>",
+                        unsafe_allow_html=True
+                    )
+                    st.markdown(
+                        f"<div style='font-size:15px;margin-top:7px;color:#f4f1f8;'>"
+                        f"{used} / {daily_limit} generations used today</div>",
+                        unsafe_allow_html=True
+                    )
+                    st.markdown(
+                        f"<div style='font-size:13px;color:#a39da8;margin-top:3px;'>"
+                        f"{remaining} daily generations remaining</div>",
+                        unsafe_allow_html=True
+                    )
+
+                with right_col:
+                    if pro_entitlement and pro_entitlement.get("stripe_customer_id"):
+                        try:
+                            portal_url = create_customer_portal_url(
+                                pro_entitlement["stripe_customer_id"]
+                            )
+                            st.link_button(
+                                "Manage Subscription",
+                                portal_url,
+                                type="primary",
+                                use_container_width=True
+                            )
+                        except Exception as error:
+                            st.caption("Subscription management unavailable")
+
+                    st.components.v1.html(
+                        """
+                        <div style="text-align:right;font-family:sans-serif;line-height:1.25;">
+                            <div style="color:#a39da8;font-size:11px;margin-bottom:3px;">
+                                Resets in <span id="ap-vantage-countdown" style="color:#f4f1f8;font-weight:750;">--:--:--</span>
+                            </div>
+                            <div style="color:#a39da8;font-size:10px;">• Midnight UTC</div>
+                        </div>
+                        <script>
+                        function updateApCountdown() {
+                            const now = new Date();
+                            const reset = new Date(Date.UTC(
+                                now.getUTCFullYear(), now.getUTCMonth(),
+                                now.getUTCDate() + 1, 0, 0, 0
+                            ));
+                            let seconds = Math.max(0, Math.floor((reset - now) / 1000));
+                            const hours = Math.floor(seconds / 3600);
+                            seconds %= 3600;
+                            const minutes = Math.floor(seconds / 60);
+                            seconds %= 60;
+                            const el = document.getElementById("ap-vantage-countdown");
+                            if (el) {
+                                el.textContent = String(hours).padStart(2, "0") + ":" +
+                                    String(minutes).padStart(2, "0") + ":" +
+                                    String(seconds).padStart(2, "0");
+                            }
+                        }
+                        updateApCountdown();
+                        setInterval(updateApCountdown, 1000);
+                        </script>
+                        """,
+                        height=31,
+                        scrolling=False
+                    )
 
         elif remaining > 0:
             st.info(
