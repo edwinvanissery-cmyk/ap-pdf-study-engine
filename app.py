@@ -1,9 +1,15 @@
+
 import os
 import io
 import time
 import tempfile
 import base64
+from datetime import datetime, timezone
+
+import pandas as pd
 import streamlit as st
+import stripe
+
 from dotenv import load_dotenv
 from google import genai
 from fpdf import FPDF
@@ -14,10 +20,21 @@ load_dotenv()
 
 API_KEY = os.getenv("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY")
 VIP_PASSCODE = os.getenv("VIP_PASSCODE") or st.secrets.get("VIP_PASSCODE")
+
 SUPABASE_URL = st.secrets.get("SUPABASE_URL")
 SUPABASE_SECRET_KEY = st.secrets.get("SUPABASE_SECRET_KEY")
 
+STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY") or st.secrets.get("STRIPE_SECRET_KEY")
+STRIPE_PRICE_ID = "price_1Us9loCS5OZJaAiAMvjrQ1iy"
+
+APP_URL = "https://ap-study-engine.streamlit.app/"
 APP_ID = "ap"
+
+FREE_DAILY_LIMIT = 2
+PRO_DAILY_LIMIT = 30
+MAX_PDF_SIZE_MB = 20
+
+stripe.api_key = STRIPE_SECRET_KEY
 
 st.set_page_config(
     page_title="AP PDF Study Engine | Vantage Studio",
@@ -88,7 +105,8 @@ st.markdown("""
         margin-bottom: 23px;
     }
 
-    .stButton > button, .stDownloadButton > button {
+    .stButton > button, .stDownloadButton > button,
+    .stLinkButton > a {
         background: var(--vantage-purple-dark);
         color: white;
         border: 1px solid var(--vantage-purple-dark);
@@ -97,7 +115,8 @@ st.markdown("""
         transition: 0.2s ease;
     }
 
-    .stButton > button:hover, .stDownloadButton > button:hover {
+    .stButton > button:hover, .stDownloadButton > button:hover,
+    .stLinkButton > a:hover {
         background: var(--vantage-purple);
         border-color: var(--vantage-purple);
         color: white;
@@ -303,6 +322,7 @@ def get_google_user_id():
     try:
         claims = st.user
         expires_at = claims.get("exp")
+
         if expires_at and int(expires_at) <= int(time.time()):
             st.logout()
             return None
@@ -311,6 +331,7 @@ def get_google_user_id():
             return None
 
         return claims.get("sub")
+
     except Exception:
         return None
 
@@ -321,46 +342,333 @@ is_authenticated = bool(google_user_id)
 
 
 def get_daily_usage(user_id):
-    if not supabase:
-        raise RuntimeError("Supabase is not configured. Check SUPABASE_URL and SUPABASE_SECRET_KEY.")
-
     response = supabase.rpc(
         "get_google_daily_usage",
         {"p_user_id": user_id, "p_app_id": APP_ID}
     ).execute()
 
     data = response.data
+
     if isinstance(data, list):
         data = data[0] if data else None
+
     if not data:
-        return {"used": 0, "daily_limit": 2}
+        return {"used": 0, "daily_limit": FREE_DAILY_LIMIT}
 
     return {
         "used": int(data.get("used", 0)),
-        "daily_limit": int(data.get("daily_limit", 2))
+        "daily_limit": int(data.get("daily_limit", FREE_DAILY_LIMIT))
     }
 
 
 def consume_daily_usage(user_id):
-    if not supabase:
-        raise RuntimeError("Supabase is not configured. Check SUPABASE_URL and SUPABASE_SECRET_KEY.")
-
     response = supabase.rpc(
         "consume_google_daily_usage",
         {"p_user_id": user_id, "p_app_id": APP_ID}
     ).execute()
 
     data = response.data
+
     if isinstance(data, list):
         data = data[0] if data else None
+
     if not data:
         raise RuntimeError("Supabase returned an empty usage response.")
 
     return {
         "allowed": bool(data.get("allowed")),
         "used": int(data.get("used", 0)),
-        "daily_limit": int(data.get("daily_limit", 2))
+        "daily_limit": int(data.get("daily_limit", FREE_DAILY_LIMIT))
     }
+
+
+def stripe_period_end(subscription):
+    if not isinstance(subscription, dict):
+        if hasattr(subscription, "to_dict"):
+            subscription = subscription.to_dict()
+        else:
+            subscription = vars(subscription)
+
+    timestamps = []
+
+    legacy_end = subscription.get("current_period_end")
+    if legacy_end:
+        timestamps.append(int(legacy_end))
+
+    items = subscription.get("items") or {}
+    item_data = items.get("data") or []
+
+    for item in item_data:
+        if not isinstance(item, dict):
+            if hasattr(item, "to_dict"):
+                item = item.to_dict()
+            else:
+                item = vars(item)
+
+        item_end = item.get("current_period_end")
+        if item_end:
+            timestamps.append(int(item_end))
+
+    if not timestamps:
+        return None
+
+    return datetime.fromtimestamp(
+        max(timestamps),
+        tz=timezone.utc
+    ).isoformat()
+
+
+def get_pro_entitlement(user_id):
+    response = (
+        supabase.table("google_app_entitlements")
+        .select("*")
+        .eq("user_id", user_id)
+        .eq("app_id", APP_ID)
+        .limit(1)
+        .execute()
+    )
+
+    rows = response.data or []
+
+    if not rows:
+        return None
+
+    entitlement = rows[0]
+    status = entitlement.get("subscription_status", "").lower()
+
+    if status not in ("active", "trialing"):
+        return None
+
+    period_end = entitlement.get("current_period_end")
+
+    if period_end:
+        try:
+            end = datetime.fromisoformat(
+                period_end.replace("Z", "+00:00")
+            )
+
+            if end <= datetime.now(timezone.utc):
+                return None
+
+        except (ValueError, TypeError):
+            return None
+
+    return entitlement
+
+
+def sync_checkout_session(session_id, user_id):
+    if not STRIPE_SECRET_KEY:
+        raise RuntimeError("Stripe is not configured.")
+
+    session = stripe.checkout.Session.retrieve(
+        session_id,
+        expand=["subscription", "line_items"]
+    ).to_dict()
+
+    metadata = session.get("metadata") or {}
+
+    if session.get("status") != "complete":
+        raise RuntimeError("Checkout has not been completed.")
+
+    if metadata.get("user_id") != user_id:
+        raise RuntimeError("This checkout session belongs to a different account.")
+
+    if metadata.get("app_id") != APP_ID:
+        raise RuntimeError("This checkout session belongs to a different app.")
+
+    if metadata.get("price_id") != STRIPE_PRICE_ID:
+        raise RuntimeError("The checkout price does not match this app.")
+
+    subscription = session.get("subscription")
+
+    if isinstance(subscription, str):
+        subscription = stripe.Subscription.retrieve(
+            subscription,
+            expand=["items.data.price"]
+        ).to_dict()
+
+    elif subscription:
+        subscription = stripe.Subscription.retrieve(
+            subscription.get("id"),
+            expand=["items.data.price"]
+        ).to_dict()
+
+    if not subscription:
+        raise RuntimeError("Stripe did not return a subscription.")
+
+    subscription_status = subscription.get("status", "").lower()
+
+    if subscription_status not in ("active", "trialing"):
+        raise RuntimeError(
+            f"Subscription is not active. Current status: {subscription_status}"
+        )
+
+    subscription_metadata = subscription.get("metadata") or {}
+
+    if subscription_metadata.get("user_id") not in (None, user_id):
+        raise RuntimeError("The subscription is linked to a different account.")
+
+    if subscription_metadata.get("app_id") not in (None, APP_ID):
+        raise RuntimeError("The subscription is linked to a different app.")
+
+    customer_id = session.get("customer")
+    if isinstance(customer_id, dict):
+        customer_id = customer_id.get("id")
+
+    subscription_id = subscription.get("id")
+
+    period_end = stripe_period_end(subscription)
+
+    supabase.table("google_app_entitlements").upsert(
+        {
+            "user_id": user_id,
+            "app_id": APP_ID,
+            "stripe_customer_id": customer_id,
+            "stripe_subscription_id": subscription_id,
+            "stripe_price_id": STRIPE_PRICE_ID,
+            "subscription_status": subscription_status,
+            "current_period_end": period_end,
+            "updated_at": datetime.now(timezone.utc).isoformat()
+        },
+        on_conflict="user_id,app_id"
+    ).execute()
+
+
+def create_checkout_session(user_id, email):
+    if not STRIPE_SECRET_KEY:
+        raise RuntimeError("Stripe is not configured.")
+
+    session = stripe.checkout.Session.create(
+        mode="subscription",
+        payment_method_types=["card"],
+        line_items=[
+            {
+                "price": STRIPE_PRICE_ID,
+                "quantity": 1
+            }
+        ],
+        customer_email=email if email else None,
+        client_reference_id=user_id,
+        metadata={
+            "user_id": user_id,
+            "app_id": APP_ID,
+            "price_id": STRIPE_PRICE_ID
+        },
+        subscription_data={
+            "metadata": {
+                "user_id": user_id,
+                "app_id": APP_ID,
+                "price_id": STRIPE_PRICE_ID
+            }
+        },
+        success_url=(
+            APP_URL
+            + "?payment_status=success&session_id={CHECKOUT_SESSION_ID}"
+        ),
+        cancel_url=APP_URL + "?payment_status=cancelled"
+    )
+
+    return session.url
+
+
+def create_customer_portal_url(customer_id):
+    if not STRIPE_SECRET_KEY:
+        raise RuntimeError("Stripe is not configured.")
+
+    session = stripe.billing_portal.Session.create(
+        customer=customer_id,
+        return_url=APP_URL
+    )
+
+    return session.url
+
+
+def is_retryable_gemini_error(error):
+    message = str(error).lower()
+
+    return any(
+        marker in message
+        for marker in (
+            "429",
+            "resource_exhausted",
+            "rate limit",
+            "503",
+            "service unavailable",
+            "504",
+            "deadline exceeded"
+        )
+    )
+
+
+def generate_with_retry(client, gemini_file, prompt):
+    last_error = None
+
+    for attempt in range(3):
+        try:
+            return client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=[gemini_file, prompt]
+            )
+
+        except Exception as error:
+            last_error = error
+
+            if not is_retryable_gemini_error(error) or attempt == 2:
+                raise
+
+            time.sleep(2 ** (attempt + 1))
+
+    raise last_error
+
+
+if not supabase:
+    st.error(
+        "Supabase is not configured. Add SUPABASE_URL and "
+        "SUPABASE_SECRET_KEY to Streamlit Secrets."
+    )
+    st.stop()
+
+
+if not STRIPE_SECRET_KEY:
+    st.warning("Stripe is not configured. Pro checkout is temporarily unavailable.")
+
+
+is_vip = bool(
+    VIP_PASSCODE
+    and st.session_state.get("vip_passcode", "") == VIP_PASSCODE
+)
+
+pro_entitlement = None
+is_pro = False
+
+if is_authenticated:
+    try:
+        pro_entitlement = get_pro_entitlement(google_user_id)
+        is_pro = bool(pro_entitlement)
+    except Exception as error:
+        st.error(f"Couldn't verify your subscription: {error}")
+        st.stop()
+
+
+payment_status = st.query_params.get("payment_status")
+checkout_session_id = st.query_params.get("session_id")
+
+if payment_status == "success" and checkout_session_id and is_authenticated:
+    try:
+        sync_checkout_session(checkout_session_id, google_user_id)
+        st.toast("AP Study Engine Pro is active.")
+        st.query_params.clear()
+        st.rerun()
+
+    except Exception as error:
+        st.error(
+            "Payment was returned successfully, but Pro verification "
+            f"could not be completed: {error}"
+        )
+
+elif payment_status == "cancelled":
+    st.info("Checkout was cancelled. No subscription was started.")
+    st.query_params.clear()
 
 
 if st.query_params.get("page") == "upgrade":
@@ -373,7 +681,7 @@ if st.query_params.get("page") == "upgrade":
             AP Study Engine Pro
         </h1>
         <p style="color:#a39da8;">
-            More powerful tools for your studying.
+            More daily study generations and expanded access.
         </p>
     </div>
     """, unsafe_allow_html=True)
@@ -390,7 +698,7 @@ if st.query_params.get("page") == "upgrade":
                 $0 <span style="font-size:14px;font-weight:400;">/ month</span>
             </div>
             <p class="upgrade-muted">
-                Everything currently available in AP Study Engine.
+                Get started with the core AP study tools.
             </p>
             <hr>
             <p>✓ 5 high-impact key takeaways</p>
@@ -412,24 +720,67 @@ if st.query_params.get("page") == "upgrade":
                 $3.99 <span style="font-size:14px;font-weight:400;">/ month</span>
             </div>
             <p class="upgrade-muted">
-                Planned additional study capabilities.
+                More room to study with expanded daily usage.
             </p>
             <hr>
-            <p>✦ Expanded practice question sets</p>
-            <p>✦ Interactive answer checking</p>
-            <p>✦ More detailed explanations</p>
-            <p>✦ Additional study tools</p>
-            <p>✦ Expanded usage limits</p>
-            <div style="margin-top:15px;color:#b99aff;font-size:12px;">
-                Planned features — not available yet.
-            </div>
+            <p>✦ Everything in Free</p>
+            <p>✦ 30 generations per day</p>
+            <p>✦ All three existing study modes</p>
+            <p>✦ PDF and DOCX exports</p>
+            <p>✦ Monthly subscription</p>
         </div>
         """, unsafe_allow_html=True)
 
     st.markdown("<br>", unsafe_allow_html=True)
-    st.info(
-        "Pro subscriptions are not available yet. "
-        "We're preparing the payment system and additional features."
+
+    if is_pro:
+        st.success("Your AP Study Engine Pro subscription is active.")
+
+        if pro_entitlement and pro_entitlement.get("stripe_customer_id"):
+            if st.button("Manage Subscription", use_container_width=True):
+                try:
+                    portal_url = create_customer_portal_url(
+                        pro_entitlement["stripe_customer_id"]
+                    )
+                    st.markdown(
+                        f'<meta http-equiv="refresh" content="0;url={portal_url}">',
+                        unsafe_allow_html=True
+                    )
+                except Exception as error:
+                    st.error(f"Couldn't open subscription management: {error}")
+
+    elif not is_authenticated:
+        st.info("Sign in with Google before upgrading.")
+
+        st.button(
+            "Continue with Google",
+            type="primary",
+            use_container_width=True,
+            on_click=st.login
+        )
+
+    elif STRIPE_SECRET_KEY:
+        if st.button(
+            "Upgrade to AP Study Engine Pro — $3.99/month",
+            type="primary",
+            use_container_width=True
+        ):
+            try:
+                checkout_url = create_checkout_session(
+                    google_user_id,
+                    user_email
+                )
+                st.markdown(
+                    f'<meta http-equiv="refresh" content="0;url={checkout_url}">',
+                    unsafe_allow_html=True
+                )
+            except Exception as error:
+                st.error(f"Couldn't start checkout: {error}")
+
+    st.caption(
+        "Renews monthly until canceled. Cancel anytime; access continues "
+        "through the end of your billing period. Refunds are subject to "
+        "our refund policy and applicable law."
     )
 
     if st.button("← Back to AP Study Engine", use_container_width=True):
@@ -439,15 +790,13 @@ if st.query_params.get("page") == "upgrade":
     st.stop()
 
 
-if not supabase:
-    st.error("Supabase is not configured. Add SUPABASE_URL and SUPABASE_SECRET_KEY to Streamlit Secrets.")
-    st.stop()
-
 with st.sidebar:
     if is_authenticated:
         st.caption(f"Signed in as {user_email}")
+
         if st.button("Sign out", use_container_width=True):
             st.logout()
+
     else:
         st.caption("Sign in when you're ready to generate a study guide.")
 
@@ -457,20 +806,40 @@ with st.sidebar:
         st.query_params["page"] = "upgrade"
         st.rerun()
 
+    if is_pro and pro_entitlement:
+        st.divider()
+
+        if st.button("Manage Subscription", use_container_width=True):
+            try:
+                portal_url = create_customer_portal_url(
+                    pro_entitlement["stripe_customer_id"]
+                )
+                st.markdown(
+                    f'<meta http-equiv="refresh" content="0;url={portal_url}">',
+                    unsafe_allow_html=True
+                )
+            except Exception as error:
+                st.error(f"Couldn't open subscription management: {error}")
+
     with st.expander("Admin Access"):
-        vip_code = st.text_input("Passcode", type="password", key="vip_passcode")
+        vip_code = st.text_input(
+            "Passcode",
+            type="password",
+            key="vip_passcode"
+        )
 
-is_vip = bool(VIP_PASSCODE and st.session_state.get("vip_passcode", "") == VIP_PASSCODE)
+is_vip = bool(
+    VIP_PASSCODE
+    and st.session_state.get("vip_passcode", "") == VIP_PASSCODE
+)
 
-upgrade_col, = st.columns([1])
-with upgrade_col:
-    if st.button(
-        "✦  Explore AP Study Engine Pro",
-        key="upgrade_entry",
-        use_container_width=True
-    ):
-        st.query_params["page"] = "upgrade"
-        st.rerun()
+if st.button(
+    "✦  Explore AP Study Engine Pro",
+    key="upgrade_entry",
+    use_container_width=True
+):
+    st.query_params["page"] = "upgrade"
+    st.rerun()
 
 
 def create_pdf_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaways"):
@@ -489,7 +858,12 @@ def create_pdf_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaways
     pdf.set_x(18)
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 15)
-    clean_title = doc_title.encode("latin-1", "ignore").decode("latin-1")[:55]
+
+    clean_title = (
+        doc_title.encode("latin-1", "ignore")
+        .decode("latin-1")[:55]
+    )
+
     pdf.cell(0, 9, clean_title, new_x="LMARGIN", new_y="NEXT")
     pdf.set_y(42)
 
@@ -577,21 +951,22 @@ def create_docx_bytes(text, doc_title="AP Study Guide", study_mode="Key Takeaway
 
         elif line.startswith(("* ", "- ")):
             item = line[2:].replace("**", "")
-            p = doc.add_paragraph(style="List Bullet")
+            paragraph = doc.add_paragraph(style="List Bullet")
 
             if ":" in item and len(item.split(":")[0]) < 65:
                 lead, rest = item.split(":", 1)
-                run_lead = p.add_run(f"{lead}:")
+                run_lead = paragraph.add_run(f"{lead}:")
                 run_lead.bold = True
-                p.add_run(rest)
+                paragraph.add_run(rest)
             else:
-                p.add_run(item)
+                paragraph.add_run(item)
 
         else:
             doc.add_paragraph(line.replace("**", ""))
 
     buffer = io.BytesIO()
     doc.save(buffer)
+
     return buffer.getvalue()
 
 
@@ -602,35 +977,66 @@ Drop any digital or scanned textbook PDF to get instant key takeaways and practi
 </div>
 """, unsafe_allow_html=True)
 
-usage_badge = st.empty()
 usage_data = None
 
 if is_authenticated:
     try:
         usage_data = get_daily_usage(google_user_id)
-    except Exception as e:
-        st.error(f"Couldn't load your daily usage: {e}")
+
+    except Exception as error:
+        st.error(f"Couldn't load your daily usage: {error}")
         st.stop()
 
     if is_vip:
-        usage_badge.success("👑 **VIP MODE ACTIVE** — Unlimited PDF generations unlocked")
+        st.success("👑 **VIP MODE ACTIVE** — Unlimited PDF generations unlocked")
+
     else:
         used = usage_data["used"]
         daily_limit = usage_data["daily_limit"]
         remaining = max(0, daily_limit - used)
 
-        if remaining > 0:
-            usage_badge.info(
+        if is_pro:
+            st.markdown(
+                f"""
+                <div style="
+                    background:linear-gradient(120deg,#211b30,#1b1a19);
+                    border:1px solid #9565f5;
+                    border-radius:12px;
+                    padding:15px 18px;
+                    margin:10px 0 18px;
+                ">
+                    <div style="color:#b99aff;font-weight:800;letter-spacing:.5px;">
+                        ✦ AP STUDY ENGINE PRO ACTIVE
+                    </div>
+                    <div style="font-size:15px;margin-top:7px;color:#f4f1f8;">
+                        {used} / {daily_limit} generations used today
+                    </div>
+                    <div style="font-size:13px;color:#a39da8;margin-top:3px;">
+                        {remaining} daily generations remaining
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+
+        elif remaining > 0:
+            st.info(
                 f"⚡ **Free daily usage:** **{remaining} / {daily_limit}** generations remaining."
             )
+
         else:
-            usage_badge.warning(
+            st.warning(
                 f"⏳ **Daily limit reached:** **0 / {daily_limit}** generations remaining. Try again tomorrow."
             )
+
 elif is_vip:
-    usage_badge.success("👑 **VIP MODE ACTIVE** — Unlimited PDF generations unlocked")
+    st.success("👑 **VIP MODE ACTIVE** — Unlimited PDF generations unlocked")
+
 else:
-    usage_badge.info("Sign in with Google when you start your first generation. Free accounts get 2 generations per day.")
+    st.info(
+        "Sign in with Google when you start your first generation. "
+        "Free accounts get 2 generations per day."
+    )
 
 
 mode = st.selectbox(
@@ -642,178 +1048,250 @@ mode = st.selectbox(
     ]
 )
 
-uploaded_file = st.file_uploader("Upload your PDF", type=["pdf"])
+uploaded_file = st.file_uploader(
+    "Upload your PDF",
+    type=["pdf"],
+    max_upload_size=MAX_PDF_SIZE_MB
+)
 
 if uploaded_file is not None:
+    if not uploaded_file.getvalue().startswith(b"%PDF"):
+        st.error("That file doesn't appear to be a valid PDF.")
+        st.stop()
+
     if not API_KEY:
         st.error("Missing GEMINI_API_KEY! Add it to your .env file or Streamlit Secrets.")
+        st.stop()
 
+    if is_authenticated and usage_data and not is_vip:
+        if usage_data["used"] >= usage_data["daily_limit"]:
+            st.warning(
+                "You've reached your daily generation limit. "
+                "Your limit resets at midnight UTC."
+            )
+            st.stop()
+
+    if "export_fmt" not in st.session_state:
+        st.session_state["export_fmt"] = "PDF"
+
+    if "last_result" in st.session_state:
+        col_gen, col_dl, col_arrow = st.columns(
+            [1.6, 1.5, 0.35],
+            gap="small"
+        )
     else:
-        if is_authenticated and usage_data and not is_vip:
-            if usage_data["used"] >= usage_data["daily_limit"]:
-                st.warning("You've used both free generations for today. Your limit resets at midnight UTC.")
-                st.stop()
+        col_gen = st.container()
 
-        if "export_fmt" not in st.session_state:
-            st.session_state["export_fmt"] = "PDF"
+    with col_gen:
+        generate_clicked = st.button(
+            "⚡ Generate Study Guide",
+            type="primary",
+            use_container_width=True
+        )
 
-        if "last_result" in st.session_state:
-            col_gen, col_dl, col_arrow = st.columns([1.6, 1.5, 0.35], gap="small")
+    if "last_result" in st.session_state:
+        base_name = st.session_state["last_filename"]
+        fmt = st.session_state["export_fmt"]
+
+        if fmt == "PDF":
+            file_bytes = create_pdf_bytes(
+                st.session_state["last_result"],
+                base_name,
+                st.session_state.get("last_mode", mode)
+            )
+            file_ext = "pdf"
+            mime_type = "application/pdf"
+
         else:
-            col_gen = st.container()
+            file_bytes = create_docx_bytes(
+                st.session_state["last_result"],
+                base_name,
+                st.session_state.get("last_mode", mode)
+            )
+            file_ext = "docx"
+            mime_type = (
+                "application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document"
+            )
 
-        with col_gen:
-            generate_clicked = st.button(
-                "⚡ Generate Study Guide",
+        with col_dl:
+            st.download_button(
+                label=f"📥 Download {fmt}",
+                data=file_bytes,
+                file_name=f"{base_name}_study_guide.{file_ext}",
+                mime=mime_type,
                 type="primary",
                 use_container_width=True
             )
 
-        if "last_result" in st.session_state:
-            base_name = st.session_state["last_filename"]
-            fmt = st.session_state["export_fmt"]
-
-            if fmt == "PDF":
-                file_bytes = create_pdf_bytes(
-                    st.session_state["last_result"],
-                    base_name,
-                    st.session_state.get("last_mode", mode)
-                )
-                file_ext = "pdf"
-                mime_type = "application/pdf"
-            else:
-                file_bytes = create_docx_bytes(
-                    st.session_state["last_result"],
-                    base_name,
-                    st.session_state.get("last_mode", mode)
-                )
-                file_ext = "docx"
-                mime_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-
-            with col_dl:
-                st.download_button(
-                    label=f"📥 Download {fmt}",
-                    data=file_bytes,
-                    file_name=f"{base_name}_study_guide.{file_ext}",
-                    mime=mime_type,
-                    type="primary",
-                    use_container_width=True
+        with col_arrow:
+            with st.popover("▾", use_container_width=True):
+                chosen = st.radio(
+                    "Choose Download Format:",
+                    ["PDF", "DOCX"],
+                    captions=[
+                        "Clean formatted PDF",
+                        "Opens in Google Docs & Word"
+                    ],
+                    index=0 if fmt == "PDF" else 1
                 )
 
-            with col_arrow:
-                with st.popover("▾", use_container_width=True):
-                    chosen = st.radio(
-                        "Choose Download Format:",
-                        ["PDF", "DOCX"],
-                        captions=[
-                            "Clean formatted PDF",
-                            "Opens in Google Docs & Word"
-                        ],
-                        index=0 if fmt == "PDF" else 1
-                    )
+                if chosen != fmt:
+                    st.session_state["export_fmt"] = chosen
+                    st.rerun()
 
-                    if chosen != fmt:
-                        st.session_state["export_fmt"] = chosen
-                        st.rerun()
+    if generate_clicked:
+        if not is_authenticated and not is_vip:
+            st.warning(
+                "Sign in with Google to save your daily usage before generating."
+            )
+            st.session_state["show_login_card"] = True
+            st.rerun()
 
-        if generate_clicked:
-            if not is_authenticated and not is_vip:
-                st.warning("Sign in with Google to save your daily usage before generating.")
-                st.session_state["show_login_card"] = True
-                st.rerun()
+        if not is_vip:
+            try:
+                usage_result = consume_daily_usage(google_user_id)
 
-            if not is_vip:
-                try:
-                    usage_result = consume_daily_usage(google_user_id)
-                except Exception as e:
-                    st.error(f"Couldn't update your daily usage: {e}")
-                    st.stop()
+            except Exception as error:
+                st.error(f"Couldn't update your daily usage: {error}")
+                st.stop()
 
-                if not usage_result["allowed"]:
-                    st.warning("You've used both free generations for today. Your limit resets at midnight UTC.")
-                    st.stop()
+            if not usage_result["allowed"]:
+                st.warning(
+                    "You've reached your daily generation limit. "
+                    "Your limit resets at midnight UTC."
+                )
+                st.stop()
 
+        tmp_path = None
+        gemini_file = None
+        client = None
+
+        try:
             with st.spinner("Reading PDF pages with Gemini AI..."):
-                with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                with tempfile.NamedTemporaryFile(
+                    delete=False,
+                    suffix=".pdf"
+                ) as tmp:
                     tmp.write(uploaded_file.getvalue())
                     tmp_path = tmp.name
 
-                gemini_file = None
-                try:
-                    client = genai.Client(api_key=API_KEY)
+                client = genai.Client(api_key=API_KEY)
 
-                    with open(tmp_path, "rb") as f:
-                        gemini_file = client.files.upload(
-                            file=f,
-                            config={"mime_type": "application/pdf"}
-                        )
-
-                    prompts = {
-                        "5 High-Impact Key Takeaways": (
-                            "Summarize this document into 5 clear, high-impact study bullet points. "
-                            "Format every bullet with a bold topic title followed by a concise 1-2 sentence explanation."
-                        ),
-                        "AP Exam Practice Questions (3 MCQs + 1 SAQ)": (
-                            "Based on this document, create 3 AP-style multiple-choice questions (with answers and brief explanations at the bottom) "
-                            "and 1 AP-style Short Answer Question (SAQ) with a sample high-scoring response."
-                        ),
-                        "Simplified 'Explain Like I'm 15' Breakdown": (
-                            "Break down the main ideas of this document in plain, easy-to-remember language with zero textbook jargon."
-                        )
-                    }
-
-                    response = client.models.generate_content(
-                        model="gemini-3.5-flash-lite",
-                        contents=[gemini_file, prompts[mode]]
+                with open(tmp_path, "rb") as file:
+                    gemini_file = client.files.upload(
+                        file=file,
+                        config={"mime_type": "application/pdf"}
                     )
 
-                    if not response.text:
-                        raise RuntimeError("Gemini returned an empty response. Please try again.")
+                prompts = {
+                    "5 High-Impact Key Takeaways": (
+                        "Summarize this document into 5 clear, high-impact "
+                        "study bullet points. Format every bullet with a "
+                        "bold topic title followed by a concise 1-2 sentence explanation."
+                    ),
+                    "AP Exam Practice Questions (3 MCQs + 1 SAQ)": (
+                        "Based on this document, create 3 AP-style "
+                        "multiple-choice questions (with answers and brief "
+                        "explanations at the bottom) and 1 AP-style Short "
+                        "Answer Question (SAQ) with a sample high-scoring response."
+                    ),
+                    "Simplified 'Explain Like I'm 15' Breakdown": (
+                        "Break down the main ideas of this document in "
+                        "plain, easy-to-remember language with zero textbook jargon."
+                    )
+                }
 
-                    st.session_state["last_result"] = response.text
-                    st.session_state["last_filename"] = uploaded_file.name.rsplit(".", 1)[0]
-                    st.session_state["last_mode"] = mode
-                    st.session_state["export_fmt"] = "PDF"
-                    st.rerun()
+                response = generate_with_retry(
+                    client,
+                    gemini_file,
+                    prompts[mode]
+                )
 
-                except Exception as e:
-                    st.error(f"Something went wrong: {e}")
+                if not response.text:
+                    raise RuntimeError(
+                        "Gemini returned an empty response. Please try again."
+                    )
 
-                finally:
-                    if gemini_file is not None:
-                        try:
-                            client.files.delete(name=gemini_file.name)
-                        except Exception:
-                            pass
-                    if os.path.exists(tmp_path):
-                        os.remove(tmp_path)
+                st.session_state["last_result"] = response.text
+                st.session_state["last_filename"] = (
+                    uploaded_file.name.rsplit(".", 1)[0]
+                )
+                st.session_state["last_mode"] = mode
+                st.session_state["export_fmt"] = "PDF"
+
+                st.rerun()
+
+        except Exception as error:
+            st.error(f"Something went wrong: {error}")
+
+        finally:
+            if gemini_file is not None and client is not None:
+                try:
+                    client.files.delete(name=gemini_file.name)
+                except Exception:
+                    pass
+
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
 
 if st.session_state.get("show_login_card") and not is_authenticated:
     st.markdown("---")
+
     with st.container(border=True, key="vantage-login-card"):
-        st.markdown('<div class="vantage-login-kicker">SIGN IN TO SAVE YOUR USAGE</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="vantage-login-kicker">SIGN IN TO SAVE YOUR USAGE</div>',
+            unsafe_allow_html=True
+        )
+
         st.markdown("### Continue with your Google account")
-        st.caption("Your free daily generations are connected to your account, so your usage stays saved between visits.")
+
+        st.caption(
+            "Your free daily generations are connected to your account, "
+            "so your usage stays saved between visits."
+        )
+
         st.button(
             "Continue with Google",
             type="primary",
             use_container_width=True,
             on_click=st.login
         )
-        st.caption("No sign-in is needed to upload a PDF or explore the study modes. Sign-in is required when you generate.")
+
+        st.caption(
+            "No sign-in is needed to upload a PDF or explore the study modes. "
+            "Sign-in is required when you generate."
+        )
 
 elif not is_authenticated and not is_vip:
     with st.container(border=True, key="vantage-login-card"):
-        st.markdown('<div class="vantage-login-kicker">FREE ACCOUNT · 2 GENERATIONS PER DAY</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="vantage-login-kicker">FREE ACCOUNT · 2 GENERATIONS PER DAY</div>',
+            unsafe_allow_html=True
+        )
+
         st.markdown("### Save your daily study generations")
-        st.caption("Sign in with Google to keep your free daily usage connected to your account.")
+
+        st.caption(
+            "Sign in with Google to keep your free daily usage connected to your account."
+        )
+
         st.button(
             "Continue with Google",
             type="primary",
             use_container_width=True,
             on_click=st.login
         )
-        st.caption("You can upload a PDF and choose a study mode first. Sign-in is only required when you generate.")
+
+        st.caption(
+            "You can upload a PDF and choose a study mode first. "
+            "Sign-in is only required when you generate."
+        )
+
 
 if is_authenticated and "last_result" in st.session_state:
     st.divider()
