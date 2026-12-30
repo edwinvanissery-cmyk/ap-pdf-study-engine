@@ -1,4 +1,3 @@
-
 import os
 import io
 import time
@@ -540,7 +539,7 @@ def create_checkout_session(user_id, email):
 
     session = stripe.checkout.Session.create(
         mode="subscription",
-        payment_method_types=["card"],
+        allowed_payment_method_types=["card"],
         line_items=[
             {
                 "price": STRIPE_PRICE_ID,
@@ -733,6 +732,12 @@ if st.query_params.get("page") == "upgrade":
 
     st.markdown("<br>", unsafe_allow_html=True)
 
+    st.caption(
+        "Renews monthly until canceled. Cancel anytime; access continues "
+        "through the end of your billing period. Refunds are subject to "
+        "our refund policy and applicable law."
+    )
+
     if is_pro:
         st.success("Your AP Study Engine Pro subscription is active.")
 
@@ -776,12 +781,6 @@ if st.query_params.get("page") == "upgrade":
                 )
             except Exception as error:
                 st.error(f"Couldn't start checkout: {error}")
-
-    st.caption(
-        "Renews monthly until canceled. Cancel anytime; access continues "
-        "through the end of your billing period. Refunds are subject to "
-        "our refund policy and applicable law."
-    )
 
     if st.button("← Back to AP Study Engine", use_container_width=True):
         st.query_params.clear()
