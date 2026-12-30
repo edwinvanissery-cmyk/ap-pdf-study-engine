@@ -1063,13 +1063,11 @@ if uploaded_file is not None:
         st.error("Missing GEMINI_API_KEY! Add it to your .env file or Streamlit Secrets.")
         st.stop()
 
-    if is_authenticated and usage_data and not is_vip:
-        if usage_data["used"] >= usage_data["daily_limit"]:
-            st.warning(
-                "You've reached your daily generation limit. "
-                "Your limit resets at midnight UTC."
-            )
-            st.stop()
+    if st.session_state.pop("daily_limit_notice", False):
+        st.warning(
+            "You've reached your daily generation limit. "
+            "Your limit resets at midnight UTC."
+        )
 
     if "export_fmt" not in st.session_state:
         st.session_state["export_fmt"] = "PDF"
@@ -1157,11 +1155,8 @@ if uploaded_file is not None:
                 st.stop()
 
             if not usage_result["allowed"]:
-                st.warning(
-                    "You've reached your daily generation limit. "
-                    "Your limit resets at midnight UTC."
-                )
-                st.stop()
+                st.session_state["daily_limit_notice"] = True
+                st.rerun()
 
         tmp_path = None
         gemini_file = None
